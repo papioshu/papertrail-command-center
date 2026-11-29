@@ -833,9 +833,17 @@ impl Client {
 
     /// Role and member administration (D036). Only these fixed calls; the hub checks every one.
     pub fn admin(&self, ws: &str, action: &str, body: &Value) -> R<Value> {
-        if action != "people" && action != "me" {
+        if !matches!(action, "people" | "me" | "team_rename" | "team_remove") {
             self.ws_path(ws)?;
         }
+        // D062: team actions name the team in the body.
+        let team = || -> R<String> {
+            let t = body["team"].as_str().unwrap_or("");
+            if !t.starts_with("t_") || !t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                return Err("bad team id".into());
+            }
+            Ok(t.to_string())
+        };
         let user = || -> R<String> {
             let u = body["user_id"].as_str().unwrap_or("");
             if u.is_empty() || !u.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
@@ -858,6 +866,8 @@ impl Client {
                 ("PATCH", format!("/v1/workspaces/{ws}/members/{}", user()?), Some(b))
             }
             "member_remove" => ("DELETE", format!("/v1/workspaces/{ws}/members/{}", user()?), None),
+            "team_rename" => ("PATCH", format!("/v1/teams/{}", team()?), Some(json!({ "name": body["name"] }))),
+            "team_remove" => ("DELETE", format!("/v1/teams/{}/members/{}", team()?, user()?), None),
             _ => return Err("unknown admin action".into()),
         };
         let r = match self.call(method, &path, send.as_ref()) {
@@ -868,7 +878,14 @@ impl Client {
             Net::Down(d) => return Err(format!("Can't reach the hub ({d}).")),
         };
         if method != "GET" {
-            let _ = self.sync_ws(ws); // members/roles show the change at once
+            if ws.is_empty() {
+                let _ = self.refresh_me(); // team changes touch every workspace's list
+                for w in self.workspaces() {
+                    let _ = self.sync_ws(&w);
+                }
+            } else {
+                let _ = self.sync_ws(ws); // members/roles show the change at once
+            }
         }
         Ok(r)
     }
@@ -2077,17 +2094,23 @@ mod tests {
         assert!(a.admin(&ws, "role_delete", &json!({ "name": "Mod" })).unwrap_err().contains("still has that role"));
         assert!(a.admin(&ws, "member_set", &json!({ "user_id": "../x", "role": "viewer" })).is_err());
         assert!(a.admin(&ws, "drop_table", &Value::Null).is_err());
-        // Paper puts Profit into a second workspace from the People view, then takes them out of the first.
+        // Paper's second workspace joins Paper's team (D062), so Profit is in it at once; then out of the first only.
         let (ws2, inv2) = ptcc_hub::api::new_workspace(&h.hub.db.lock().unwrap(), "BOMBSQUAD").unwrap();
         a.join(&format!("{}#{inv2}", h.url), "Paper", "PC").unwrap();
         let people = a.admin("", "people", &Value::Null).unwrap();
         assert_eq!(people["workspaces"].as_array().unwrap().len(), 2);
-        a.admin(&ws2, "member_add", &json!({ "user_id": uid, "title": "Artist" })).unwrap();
+        assert!(a.admin(&ws2, "member_add", &json!({ "user_id": uid, "title": "Artist" })).unwrap_err().contains("already in"));
+        let team = a.config().unwrap()["workspaces"][0]["team"]["id"].as_str().unwrap().to_string();
         b.sync_all().unwrap();
         assert_eq!(b.workspaces().len(), 2);
         a.admin(&ws, "member_remove", &json!({ "user_id": uid })).unwrap();
         b.sync_all().unwrap();
         assert_eq!(b.workspaces(), std::slice::from_ref(&ws2), "out of the first, still in the second");
+        // Off the team: out of both.
+        a.admin("", "team_remove", &json!({ "team": team, "user_id": uid })).unwrap();
+        b.sync_all().unwrap();
+        assert!(b.workspaces().is_empty());
+        assert!(a.admin("", "team_remove", &json!({ "team": "../x", "user_id": uid })).is_err());
         for d in [ad, bd] {
             let _ = std::fs::remove_dir_all(d);
         }

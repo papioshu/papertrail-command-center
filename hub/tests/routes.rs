@@ -370,19 +370,28 @@ fn only_the_owner_puts_people_in_or_takes_them_out() {
     let fx = fixture();
     let ws = &fx.ws;
     let viewer = fx.user("viewer").to_string();
-    // A second workspace Paper owns, with nobody else in it yet.
+    // A second workspace Paper owns joins Paper's team (D062): everyone on the team is in it at once, with their role.
     let (ws2, inv) = ptcc_hub::api::new_workspace(&fx.hub.db.lock().unwrap(), "BOMBSQUAD").unwrap();
     assert_eq!(fx.call("POST", "/v1/redeem", Some("owner"), json!({ "token": inv })).code, 200);
     let people = fx.call("GET", "/v1/people", Some("owner"), json!({}));
     assert_eq!(people.body["workspaces"].as_array().unwrap().len(), 2);
     let v = people.body["people"].as_array().unwrap().iter().find(|p| p["user_id"] == viewer.as_str()).unwrap().clone();
     assert_eq!(v["workspaces"][ws]["role"], "viewer");
-    assert!(v["workspaces"].get(&ws2).is_none());
+    assert_eq!(v["workspaces"][&ws2]["role"], "viewer", "the team came along");
+    let scoped = people.body["people"].as_array().unwrap().iter().find(|p| p["user_id"] == fx.user("scoped")).unwrap().clone();
+    assert!(scoped["workspaces"].get(&ws2).is_none(), "someone let into only some projects stays where they were put");
+    assert_eq!(fx.call("GET", &format!("/v1/workspaces/{ws2}"), Some("admin"), json!({})).body["role"], "admin");
     assert!(!people.body.to_string().contains(fx.user("outsider")), "only people in the owner's workspaces");
     assert_eq!(fx.call("GET", "/v1/people", Some("admin"), json!({})).body["people"], json!([]), "non-owners see nobody");
-    // Paper adds the viewer to BOMBSQUAD as Artist; nobody else can.
+    // Paper takes the viewer out of BOMBSQUAD only; FLY WING is untouched, and refilling the team doesn't undo it.
+    assert_eq!(fx.call("DELETE", &format!("/v1/workspaces/{ws2}/members/{viewer}"), Some("owner"), json!({})).code, 200);
+    assert_eq!(fx.call("GET", &format!("/v1/workspaces/{ws2}"), Some("viewer"), json!({})).code, 404);
+    assert_eq!(fx.call("GET", &format!("/v1/workspaces/{ws}"), Some("viewer"), json!({})).code, 200);
+    assert_eq!(fx.call("POST", &format!("/v1/workspaces/{ws}/members"), Some("owner"), json!({ "user_id": fx.user("scoped"), "role": "viewer" })).code, 409);
+    assert_eq!(fx.call("GET", &format!("/v1/workspaces/{ws2}"), Some("viewer"), json!({})).code, 404, "still out of BOMBSQUAD");
+    // Paper puts the viewer back as Artist; nobody else can.
     let add = |actor: &str, body: Value| fx.call("POST", &format!("/v1/workspaces/{ws2}/members"), Some(actor), body).code;
-    assert_eq!(add("admin", json!({ "user_id": viewer, "title": "Artist" })), 404, "the admin isn't in BOMBSQUAD at all");
+    assert_eq!(add("admin", json!({ "user_id": viewer, "title": "Artist" })), 403, "admins don't decide who's in");
     assert_eq!(add("owner", json!({ "user_id": viewer, "title": "Artist" })), 200);
     assert_eq!(add("owner", json!({ "user_id": viewer, "role": "viewer" })), 409);
     assert_eq!(add("owner", json!({ "user_id": fx.user("outsider"), "role": "viewer" })), 404, "strangers join only by invitation");
@@ -392,16 +401,10 @@ fn only_the_owner_puts_people_in_or_takes_them_out() {
     assert_eq!(fx.call("POST", &format!("/v1/workspaces/{ws}/members"), Some("admin"), json!({ "user_id": fx.user("outsider"), "role": "viewer" })).code, 403);
     assert_eq!(fx.call("DELETE", &format!("/v1/workspaces/{ws}/members/{viewer}"), Some("admin"), json!({})).code, 403);
     assert_eq!(fx.call("PATCH", &format!("/v1/workspaces/{ws}/members/{viewer}"), Some("admin"), json!({ "role": "contributor" })).code, 200);
-    // Paper takes the viewer out of BOMBSQUAD; FLY WING is untouched.
-    assert_eq!(fx.call("DELETE", &format!("/v1/workspaces/{ws2}/members/{viewer}"), Some("owner"), json!({})).code, 200);
-    assert_eq!(fx.call("GET", &format!("/v1/workspaces/{ws2}"), Some("viewer"), json!({})).code, 404);
-    assert_eq!(fx.call("GET", &format!("/v1/workspaces/{ws}"), Some("viewer"), json!({})).code, 200);
     // Denying workspace.read (to a member or through a role) would lock someone out without removing them: refused.
     assert_eq!(fx.call("PATCH", &format!("/v1/workspaces/{ws}/members/{viewer}"), Some("admin"), json!({ "deny": ["workspace.read"] })).code, 400);
     assert_eq!(fx.call("POST", &format!("/v1/workspaces/{ws}/roles"), Some("admin"), json!({ "name": "Ghost", "base": "viewer", "deny": ["workspace.read"] })).code, 400);
     assert_eq!(fx.call("GET", &format!("/v1/workspaces/{ws}"), Some("viewer"), json!({})).code, 200);
-    // And can add them back later.
-    assert_eq!(add("owner", json!({ "user_id": viewer, "role": "viewer" })), 200);
 }
 
 #[test]

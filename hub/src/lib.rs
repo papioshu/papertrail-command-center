@@ -4,6 +4,7 @@
 pub mod api;
 pub mod store;
 pub mod sync;
+pub mod team;
 pub mod voice;
 
 use std::io::Read;

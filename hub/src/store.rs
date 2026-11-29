@@ -83,6 +83,10 @@ INSERT INTO projects(id, workspace_id, name, created_by, created_at)
 -- API keys (D060) are device rows with limits: 'read' or 'tasks', and the workspaces (JSON list) they may touch.
 ALTER TABLE devices ADD COLUMN api_access TEXT;
 ALTER TABLE devices ADD COLUMN api_workspaces TEXT;
+"#, r#"
+-- Teams (D062): a team owns workspaces, and its people are in every one of them. Filled in by team::settle.
+CREATE TABLE teams(id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL);
+ALTER TABLE workspaces ADD COLUMN team_id TEXT;
 "#];
 
 pub fn now() -> String {
@@ -190,6 +194,7 @@ pub fn open(data: Option<&Path>) -> R<Connection> {
     };
     c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;").map_err(err)?;
     migrate(&c, data.map(backups_dir).as_deref())?;
+    crate::team::settle(&c)?;
     Ok(c)
 }
 

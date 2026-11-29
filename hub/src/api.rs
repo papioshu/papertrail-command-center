@@ -386,6 +386,8 @@ impl Hub {
             ("GET", ["workspaces", ws, "audit"]) => self.audit_log(&c, &who, ws, query),
             ("GET", ["workspaces", ws, "roles"]) => self.roles(&c, &who, ws),
             ("POST", ["workspaces", ws, "members"]) => self.add_member(&c, &who, ws, &b),
+            ("PATCH", ["teams", t]) => self.rename_team(&c, &who, t, &b),
+            ("DELETE", ["teams", t, "members", u]) => self.remove_from_team(&c, &who, t, u),
             ("GET", ["people"]) => self.people(&c, &who),
             // D057: Paper's Command Center (the app's phone port on this PC) is up, so the team page can open it.
             ("GET", ["cc"]) => Ok(ok(json!({ "up": std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], 8765).into(), std::time::Duration::from_millis(400)).is_ok() }))),
@@ -446,6 +448,11 @@ impl Hub {
             audit(&tx, None, Some((&user, &actor_dev)), "device.created", Some(&actor_dev), json!({})).map_err(internal)?;
         }
         db(tx.commit())?;
+        // Joining one of a team's workspaces joins the team (D062); an owner's new workspace joins the owner's team.
+        crate::team::settle(c).map_err(internal)?;
+        if let Some(t) = crate::team::of(c, &ws).map_err(internal)? {
+            crate::team::fill(c, &t).map_err(internal)?;
+        }
         Ok(ok(json!({ "user_id": user, "workspace_id": ws, "role": role, "title": title, "device": device.map(|(id, token)| json!({ "id": id, "token": token })) })))
     }
 
@@ -469,11 +476,12 @@ impl Hub {
     pub(crate) fn me(&self, c: &Connection, who: &Caller) -> Res {
         let (name, login): (String, Option<String>) = db(c.query_row("SELECT name, login FROM users WHERE id = ?1", [&who.user], |r| Ok((r.get(0)?, r.get(1)?))))?;
         let mut st = db(c.prepare(
-            "SELECT w.id, w.name, m.role, m.scope IS NOT NULL, m.title FROM memberships m JOIN workspaces w ON w.id = m.workspace_id AND w.deleted = 0
-             WHERE m.user_id = ?1 AND m.revoked = 0 ORDER BY w.name",
+            "SELECT w.id, w.name, m.role, m.scope IS NOT NULL, m.title, t.id, t.name FROM memberships m JOIN workspaces w ON w.id = m.workspace_id AND w.deleted = 0
+             LEFT JOIN teams t ON t.id = w.team_id WHERE m.user_id = ?1 AND m.revoked = 0 ORDER BY w.name",
         ))?;
         let ws: Vec<Value> = db(st
-            .query_map([&who.user], |r| Ok(json!({ "id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "role": r.get::<_, String>(2)?, "scoped": r.get::<_, bool>(3)?, "title": r.get::<_, Option<String>>(4)? })))
+            .query_map([&who.user], |r| Ok(json!({ "id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "role": r.get::<_, String>(2)?, "scoped": r.get::<_, bool>(3)?, "title": r.get::<_, Option<String>>(4)?,
+                                                  "team": r.get::<_, Option<String>>(5)?.map(|id| json!({ "id": id, "name": r.get::<_, Option<String>>(6).ok().flatten() })) })))
             .and_then(Iterator::collect))?;
         let ws: Vec<Value> = ws.into_iter().filter(|w| who.key.as_ref().is_none_or(|k| k.workspaces.iter().any(|x| w["id"] == x.as_str()))).collect();
         Ok(ok(json!({ "user_id": who.user, "name": name, "login": login, "device_id": who.device, "workspaces": ws, "api_key": who.key.as_ref().map(|k| &k.access) })))
@@ -817,6 +825,17 @@ impl Hub {
         let mut changed = serde_json::Map::new();
         if let Some(r) = new_role {
             db(c.execute("UPDATE memberships SET role = ?1, title = ?2 WHERE workspace_id = ?3 AND user_id = ?4", params![r.name(), title, ws, user]))?;
+            // A role is held on the team (D062): the same change in the team's other workspaces, wherever the caller
+            // could make it there and the person is in (and isn't the owner).
+            for other in crate::team::of(c, ws).map_err(internal)?.map(|t| crate::team::workspaces(c, &t)).transpose().map_err(internal)?.unwrap_or_default() {
+                let Some(cur) = member_role(c, &other, user)?.filter(|r| *r != Role::Owner) else { continue };
+                if other == ws || decide(membership(c, &other, &who.user).as_ref(), Perm::MembersManage, Target::Member { workspace: &other, role: cur, new_role: Some(r) }) != Decision::Allow {
+                    continue;
+                }
+                let t = title.as_ref().filter(|t| role_preset(c, &other, t).ok().flatten() == Some(r));
+                db(c.execute("UPDATE memberships SET role = ?1, title = ?2 WHERE workspace_id = ?3 AND user_id = ?4", params![r.name(), t, other, user]))?;
+                log(c, Some(&other), who, "member.updated", Some(user), json!({ "role": r.name(), "title": t, "team": true }))?;
+            }
             changed.insert("role".into(), json!(r.name()));
             changed.insert("title".into(), json!(title));
         }
@@ -946,7 +965,46 @@ impl Hub {
             params![ws, user, role.name(), title, now()],
         ))?;
         log(c, Some(ws), who, "member.added", Some(user), json!({ "role": role.name(), "title": title }))?;
+        if let Some(t) = crate::team::of(c, ws).map_err(internal)? {
+            crate::team::fill(c, &t).map_err(internal)?;
+        }
         Ok(ok(json!({ "user_id": user, "role": role.name(), "title": title })))
+    }
+
+    /// Owner of one of the team's workspaces only.
+    fn rename_team(&self, c: &Connection, who: &Caller, team: &str, b: &Value) -> Res {
+        let spaces = crate::team::workspaces(c, team).map_err(internal)?;
+        if !spaces.iter().any(|w| member_role(c, w, &who.user).ok().flatten() == Some(Role::Owner)) {
+            return Err(not_found());
+        }
+        let name = name_arg(b, "name")?;
+        db(c.execute("UPDATE teams SET name = ?1 WHERE id = ?2", params![name, team]))?;
+        for w in &spaces {
+            log(c, Some(w), who, "team.renamed", Some(team), json!({ "name": name }))?;
+        }
+        Ok(ok(json!({ "id": team, "name": name })))
+    }
+
+    /// Off the team: out of every one of its workspaces (each one checked like a single removal), keys revoked.
+    fn remove_from_team(&self, c: &Connection, who: &Caller, team: &str, user: &str) -> Res {
+        let mut spaces = Vec::new();
+        for w in crate::team::workspaces(c, team).map_err(internal)? {
+            if let Some(r) = member_role(c, &w, user)? {
+                spaces.push((w, r));
+            }
+        }
+        if spaces.is_empty() {
+            return Err(not_found());
+        }
+        // All or nothing: every removal must be allowed before any is made.
+        for (w, r) in &spaces {
+            self.check(c, who, membership(c, w, &who.user).as_ref(), Perm::MembersInvite, Target::Member { workspace: w, role: *r, new_role: None }, "members.access")?;
+        }
+        for (w, _) in &spaces {
+            self.remove_member(c, who, w, user)?;
+        }
+        let n = spaces.len();
+        Ok(ok(json!({ "removed": user, "workspaces": n })))
     }
 
     /// Everyone in the workspaces the caller owns, with where they are and as what (empty for non-owners).

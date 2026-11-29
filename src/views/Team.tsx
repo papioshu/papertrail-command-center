@@ -205,7 +205,7 @@ function ApiKeys({ person, owned, onClose, onErr }: { person: Row; owned: Row[];
   );
 }
 
-function People({ onErr }: { onErr: (e: string) => void }) {
+function People({ teams, onErr }: { teams: Map<string, Row>; onErr: (e: string) => void }) {
   const data = useAsync(() => api.hubAdmin("", "people"), [], ["hub-changed"]);
   const owned: Row[] = data.data?.workspaces ?? [];
   const roles = useAsync(() => Promise.all(owned.map((w) => api.hubAdmin(w.id, "roles"))), [owned.map((w) => w.id).join()]);
@@ -230,7 +230,12 @@ function People({ onErr }: { onErr: (e: string) => void }) {
                   <td><b>{p.name}</b>
                     <button className="btn sm ghost" style={{ marginLeft: 8 }} title={`A one-time link that signs ${p.name}'s phone, iPad or PC app into their account`}
                       onClick={() => api.hubSigninLink(p.user_id).then((r) => setSignin({ name: p.name, link: String(r.link), qr_svg: String(r.qr_svg) }), (e) => onErr(String(e)))}>Sign-in link</button>
-                    <button className="btn sm ghost" title={`Keys that let ${p.name}'s own dashboard app read workspace data (and optionally edit tasks)`} onClick={() => setKeysFor(p)}>API keys</button></td>
+                    <button className="btn sm ghost" title={`Keys that let ${p.name}'s own dashboard app read workspace data (and optionally edit tasks)`} onClick={() => setKeysFor(p)}>API keys</button>
+                    {[...new Map(owned.filter((w) => p.workspaces?.[w.id] && teams.get(w.id)).map((w) => [teams.get(w.id)!.id, teams.get(w.id)!])).values()].map((t) => (
+                      confirm === `team|${p.user_id}|${t.id}`
+                        ? <button key={t.id} className="btn sm danger" onClick={() => api.hubAdmin("", "team_remove", { team: t.id, user_id: p.user_id }).then(() => { setConfirm(null); data.reload(); }, (e) => onErr(String(e)))}>Confirm: off {t.name}</button>
+                        : <button key={t.id} className="btn sm ghost" title={`Takes ${p.name} out of every workspace of ${t.name} and stops their keys there`} onClick={() => setConfirm(`team|${p.user_id}|${t.id}`)}>Remove from team</button>
+                    ))}</td>
                   {owned.map((w, i) => {
                     const m = p.workspaces?.[w.id];
                     const key = `${p.user_id}|${w.id}`;
@@ -268,7 +273,7 @@ function People({ onErr }: { onErr: (e: string) => void }) {
           </table>
         </div>
       )}
-      <div className="dim small" style={{ marginTop: 8 }}>Only you, as owner, can put people into your workspaces or take them out. Admins can change roles but not who's in. Sign-in link: for a new or signed-out device of someone already in; it opens their existing account (no new invite).</div>
+      <div className="dim small" style={{ marginTop: 8 }}>Joining any workspace of a team puts someone in all of them, and a role change applies across the team. Remove in one column takes them out of that workspace only; Remove from team takes them out of all of it. Only you, as owner, can put people in or take them out. Admins can change roles but not who's in. Sign-in link: for a new or signed-out device of someone already in; it opens their existing account (no new invite).</div>
       {keysFor && <ApiKeys person={keysFor} owned={owned} onClose={() => setKeysFor(null)} onErr={onErr} />}
       {signin && (
         <Modal title={`Sign-in link for ${signin.name}`} onClose={() => setSignin(null)} foot={<button className="btn primary" onClick={() => setSignin(null)}>Done</button>}>
@@ -301,6 +306,90 @@ function WsCard({ w, onOpen }: { w: Row; onOpen: () => void }) {
       </div>
       <span className="arrow">→</span>
     </button>
+  );
+}
+
+/* ---------- teams (D062): people first, the team's workspaces, the work across them ---------- */
+
+const KIND_WORD: Record<string, string> = { task: "task", milestone: "milestone", media: "media", board: "board", board_note: "board note", snapshot: "project snapshot", proposal: "file proposal" };
+const verb = (r: Row) => (r.kind === "task" && r.fields?.status === "done" ? "finished" : Number(r.version) <= 1 ? "added" : "updated");
+
+/** What the team is doing: the latest changes across its workspaces, and each project's task progress. Read from
+ *  this PC's synced copy, so it's only what you're allowed to see. */
+function TeamWork({ list, onOpen }: { list: Row[]; onOpen: (ws: string) => void }) {
+  const ids = list.map((w) => w.id).join();
+  const boards = useAsync(() => Promise.all(list.map((w) => api.hubBoard(w.id).catch(() => null))), [ids], ["hub-changed"]);
+  const [more, setMore] = useState(false);
+  const data = (boards.data ?? []).map((b, i) => ({ w: list[i], b })).filter((x): x is { w: Row; b: Row } => !!x.b);
+  const names = new Map<string, string>();
+  for (const { b } of data) for (const m of (b.members ?? []) as Row[]) names.set(m.user_id, m.name);
+  const recent = data
+    .flatMap(({ w, b }) => ((b.records ?? []) as Row[]).filter((r) => KIND_WORD[r.kind] && r.updated_at).map((r) => ({ r, w, project: ((b.projects ?? []) as Row[]).find((p) => p.id === r.project_id)?.name })))
+    .sort((a, b) => String(b.r.updated_at).localeCompare(String(a.r.updated_at)))
+    .slice(0, more ? 60 : 12);
+  if (boards.loading && !boards.data) return null;
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 14 }}>
+      <Card title="Team activity">
+        {!recent.length ? <Empty>Nothing yet. Tasks, milestones, media and boards your team adds or changes show up here.</Empty> : (
+          <div className="col" style={{ gap: 6 }}>
+            {recent.map(({ r, w, project }) => (
+              <div key={`${w.id}:${r.id}`} className="row small" style={{ gap: 8, alignItems: "baseline", cursor: "pointer" }} onClick={() => onOpen(w.id)} title={`Open ${w.name}`}>
+                <span className="dim mono" style={{ minWidth: 64 }}>{ago(r.updated_at)}</span>
+                <span><b>{names.get(r.updated_by) ?? "Someone"}</b> {verb(r)} {KIND_WORD[r.kind]} {r.fields?.title || r.fields?.name ? <b>“{String(r.fields.title ?? r.fields.name).slice(0, 80)}”</b> : null}
+                  <span className="dim"> · {w.name}{project ? ` › ${project}` : ""}</span></span>
+              </div>
+            ))}
+            {!more && recent.length >= 12 && <button className="btn sm ghost" onClick={() => setMore(true)}>Show more</button>}
+          </div>
+        )}
+      </Card>
+      <Card title="Projects">
+        <div className="col" style={{ gap: 12 }}>
+          {data.map(({ w, b }) => {
+            const recs: Row[] = b.records ?? [];
+            const projects: Row[] = (b.projects ?? []).filter((p: Row) => recs.some((r) => r.project_id === p.id) || p.name !== "General");
+            return (
+              <div key={w.id} className="col" style={{ gap: 4 }}>
+                <span className="label" style={{ cursor: "pointer" }} onClick={() => onOpen(w.id)}>{w.name} →</span>
+                {!projects.length && <span className="dim small">No projects yet.</span>}
+                {projects.map((p) => {
+                  const tasks = recs.filter((r) => r.kind === "task" && r.project_id === p.id);
+                  const open = tasks.filter((t) => t.fields?.status !== "done").length;
+                  const last = recs.filter((r) => r.project_id === p.id).map((r) => r.updated_at).filter(Boolean).sort().pop();
+                  return (
+                    <div key={p.id} className="row small" style={{ gap: 10, alignItems: "center" }}>
+                      <span style={{ minWidth: 140, flex: "0 0 auto" }}>{p.name}</span>
+                      <div style={{ flex: 1, minWidth: 80 }}>{tasks.length ? <StatusBar counts={taskCounts(tasks)} height={4} /> : <span className="dim">no tasks</span>}</div>
+                      <span className="dim" style={{ minWidth: 120, textAlign: "right" }}>{tasks.length ? `${open} open / ${tasks.length}` : ""}{last ? ` · ${ago(last)}` : ""}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })}
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+function TeamHead({ team, list, people, onErr, onDone }: { team: Row | null; list: Row[]; people: number; onErr: (e: string) => void; onDone: () => void }) {
+  const owner = list.some((w) => w.role === "owner");
+  const [name, setName] = useState<string | null>(null);
+  const title = team?.name ?? list[0]?.name ?? "Team";
+  return (
+    <div className="row" style={{ gap: 10, alignItems: "baseline", flexWrap: "wrap" }}>
+      {name === null ? <h2 style={{ margin: 0 }}>{title}</h2> : (
+        <>
+          <input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} aria-label="Team name" style={{ maxWidth: 260 }} />
+          <button className="btn sm primary" disabled={!name.trim()} onClick={() => api.hubAdmin("", "team_rename", { team: team?.id, name: name.trim() }).then(() => { setName(null); onDone(); }, (e) => onErr(String(e)))}>Save</button>
+          <button className="btn sm ghost" onClick={() => setName(null)}>Cancel</button>
+        </>
+      )}
+      {name === null && owner && team && <button className="btn sm ghost" onClick={() => setName(title)}>Rename</button>}
+      <span className="dim small">{owner ? `${people} ${people === 1 ? "person" : "people"} besides you · ` : ""}{list.length} {list.length === 1 ? "workspace" : "workspaces"} · everyone on the team is in every workspace</span>
+    </div>
   );
 }
 
@@ -977,12 +1066,20 @@ export default function Team() {
   const people = useAsync(() => (owns ? api.hubAdmin("", "people") : Promise.resolve({ people: [] })), [owns], ["hub-changed"]);
   const others = (people.data?.people ?? []).length;
   const current = list.find((w) => w.id === open);
+  // D062: workspaces under their team (a workspace from before teams stands alone until the hub files it).
+  const groups = useMemo(() => {
+    const g = new Map<string, Row[]>();
+    for (const w of list) { const k = w.team?.id ?? w.id; g.set(k, [...(g.get(k) ?? []), w]); }
+    return [...g.entries()];
+  }, [list]);
+  const teamOf = useMemo(() => new Map(list.filter((w) => w.team).map((w) => [w.id, w.team as Row])), [list]);
+  const mine = Math.max(0, groups.findIndex(([, ws]) => ws.some((w) => w.role === "owner")));
   useEffect(() => { if (open && !current && s) setOpen(null); }, [open, current, s]);
   return (
     <div className="col" style={{ gap: 14 }}>
       {!current && (
         <div className="page-head">
-          <div><h1>Team</h1><div className="sub">Shared workspaces on your own hub · only what you share leaves this PC</div></div>
+          <div><h1>Team</h1><div className="sub">Your team, its workspaces and what everyone's working on · only what you share leaves this PC</div></div>
           {s?.joined && (
             <div className="row" style={{ gap: 8, marginLeft: "auto", alignItems: "center" }}>
               <span className="small"><span className={`dot ${s.online === false ? "busy" : ""}`} /> {s.online === false ? "Hub offline · showing last sync" : s.online ? "Hub online" : "Connecting…"}</span>
@@ -1007,14 +1104,22 @@ export default function Team() {
       {s && !s.joined && <Start host={host.data} onDone={() => { status.reload(); host.reload(); }} />}
       {s?.revoked && <ErrBox error="This PC was signed out of the hub. Your unsent edits were saved in the app's hub\unsent folder. Leave, then join again with a new invite." />}
       {s?.joined && !s.revoked && !current && owns && <ConnectGuide host={host.data} people={others} open={guide ?? (!host.data?.tailscale || others === 0)} setOpen={setGuide} />}
-      {s?.joined && !s.revoked && !current && (
+      {s?.joined && !s.revoked && !current && groups.map(([key, ws], i) => (
+        <div key={key} className="col" style={{ gap: 12 }}>
+          <TeamHead team={ws[0].team ?? null} list={ws} people={others} onErr={setErr} onDone={() => api.hubSyncNow().finally(status.reload)} />
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 14 }}>
+            {ws.map((w) => <WsCard key={w.id} w={w} onOpen={() => setOpen(w.id)} />)}
+            {i === mine && host.data?.installed && /:\/\/(127\.0\.0\.1|localhost):8770$/.test(String(s.url ?? "")) && <NewWsCard me={s.name ?? ""} onDone={status.reload} onErr={setErr} />}
+          </div>
+          <TeamWork list={ws} onOpen={setOpen} />
+        </div>
+      ))}
+      {s?.joined && !s.revoked && !current && !list.length && (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 14 }}>
-          {list.map((w) => <WsCard key={w.id} w={w} onOpen={() => setOpen(w.id)} />)}
-          {host.data?.installed && /:\/\/(127\.0\.0\.1|localhost):8770$/.test(String(s.url ?? "")) && <NewWsCard me={s.name ?? ""} onDone={status.reload} onErr={setErr} />}
-          {!list.length && !host.data?.installed && <Empty>You're not in any workspace on this hub right now.</Empty>}
+          {host.data?.installed && /:\/\/(127\.0\.0\.1|localhost):8770$/.test(String(s.url ?? "")) ? <NewWsCard me={s.name ?? ""} onDone={status.reload} onErr={setErr} /> : <Empty>You're not in any workspace on this hub right now.</Empty>}
         </div>
       )}
-      {s?.joined && !s.revoked && !current && owns && <People onErr={setErr} />}
+      {s?.joined && !s.revoked && !current && owns && <People teams={teamOf} onErr={setErr} />}
       {s?.joined && !s.revoked && !current && (
         <label className="row small" style={{ gap: 8 }} title="Copies into 66 MEDIA ARCHIVE/<project>/WORKING/<folder>; never overwrites or deletes; images, video, audio and PDFs only">
           <input type="checkbox" checked={!!s.vault_media} onChange={(e) => api.hubSetVaultMedia(e.target.checked).then(status.reload, (er) => setErr(String(er)))} />
