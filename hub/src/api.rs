@@ -881,6 +881,12 @@ impl Hub {
         db(tx.execute("UPDATE memberships SET role = 'owner', title = NULL, scope = NULL, denies = '[]' WHERE workspace_id = ?1 AND user_id = ?2", params![ws, to]))?;
         db(tx.execute("UPDATE memberships SET role = 'admin', title = NULL WHERE workspace_id = ?1 AND user_id = ?2", params![ws, who.user]))?;
         log(&tx, Some(ws), who, "ownership.transferred", Some(to), json!({}))?;
+        // A team's workspaces all have one owner (D062), so filling a team never reaches past what its owner decided:
+        // a handed-over workspace leaves the team and starts its own.
+        let (name,): (String,) = db(tx.query_row("SELECT name FROM users WHERE id = ?1", [to], |r| Ok((r.get(0)?,))))?;
+        let team = new_id("t").map_err(internal)?;
+        db(tx.execute("INSERT INTO teams(id, name, created_at) VALUES(?1,?2,?3)", params![team, format!("{name}'s team"), now()]))?;
+        db(tx.execute("UPDATE workspaces SET team_id = ?1 WHERE id = ?2", params![team, ws]))?;
         db(tx.commit())?;
         Ok(ok(json!({ "owner": to })))
     }

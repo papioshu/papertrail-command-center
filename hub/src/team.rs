@@ -1,6 +1,8 @@
 //! Teams (D062): people form a team first; the team owns its workspaces and everyone on it is in every one of them,
 //! with their team role. A workspace joins its owner's team when its owner is known. Taking someone out of one
-//! workspace leaves a revoked row there, so filling the team never puts them back.
+//! workspace leaves a revoked row there, so filling the team never puts them back. Every workspace of a team has the
+//! same owner (settle files by owner; a transfer moves the workspace to a team of its own), so a fill only ever spreads
+//! what that owner already decided.
 use crate::store::{err, new_id, now, R};
 use rusqlite::{params, Connection, OptionalExtension};
 

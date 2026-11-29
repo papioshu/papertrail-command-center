@@ -63,3 +63,22 @@ fn existing_workspaces_form_their_owners_team_on_upgrade() {
     let n: i64 = fx.hub.db.lock().unwrap().query_row("SELECT count(DISTINCT team_id) FROM workspaces WHERE team_id IS NOT NULL", [], |r| r.get(0)).unwrap();
     assert_eq!(n, 2, "Paper's team and the outsider's");
 }
+
+#[test]
+fn a_handed_over_workspace_leaves_the_team_so_its_new_owner_cant_reach_the_rest() {
+    let fx = fixture();
+    let ws = fx.ws.clone();
+    let (ws2, inv) = ptcc_hub::api::new_workspace(&fx.hub.db.lock().unwrap(), "BOMBSQUAD").unwrap();
+    assert_eq!(fx.call("POST", "/v1/redeem", Some("owner"), json!({ "token": inv })).code, 200);
+    let admin = fx.user("admin").to_string();
+    assert_eq!(fx.call("POST", &format!("/v1/workspaces/{ws2}/transfer"), Some("owner"), json!({ "user_id": admin })).code, 200);
+    let me = fx.call("GET", "/v1/me", Some("admin"), json!({}));
+    let team = |w: &str| me.body["workspaces"].as_array().unwrap().iter().find(|x| x["id"] == w).unwrap()["team"]["id"].clone();
+    assert_ne!(team(&ws), team(&ws2));
+    // The new owner invites a stranger into BOMBSQUAD: FLY WING (still Paper's) doesn't get them.
+    let inv = fx.call("POST", &format!("/v1/workspaces/{ws2}/invitations"), Some("admin"), json!({ "role": "editor" }));
+    let r = fx.hub.handle("POST", "/v1/redeem", None, json!({ "token": inv.body["token"], "name": "Stranger" }).to_string().as_bytes());
+    let tok = format!("Bearer {}", r.body["device"]["token"].as_str().unwrap());
+    assert_eq!(fx.hub.handle("GET", &format!("/v1/workspaces/{ws2}"), Some(&tok), b"").code, 200);
+    assert_eq!(fx.hub.handle("GET", &format!("/v1/workspaces/{ws}"), Some(&tok), b"").code, 404);
+}
