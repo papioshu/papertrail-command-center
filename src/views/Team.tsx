@@ -326,6 +326,13 @@ function TeamWork({ list, onOpen }: { list: Row[]; onOpen: (ws: string) => void 
   const recent = data
     .flatMap(({ w, b }) => ((b.records ?? []) as Row[]).filter((r) => KIND_WORD[r.kind] && r.updated_at).map((r) => ({ r, w, project: ((b.projects ?? []) as Row[]).find((p) => p.id === r.project_id)?.name })))
     .sort((a, b) => String(b.r.updated_at).localeCompare(String(a.r.updated_at)))
+    // A run of the same person doing the same thing in the same place reads as one line ("added 12 media").
+    .reduce<{ r: Row; w: Row; project?: string; n: number }[]>((out, x) => {
+      const l = out[out.length - 1];
+      if (l && l.w.id === x.w.id && l.r.updated_by === x.r.updated_by && l.r.kind === x.r.kind && verb(l.r) === verb(x.r) && l.project === x.project) l.n++;
+      else out.push({ ...x, n: 1 });
+      return out;
+    }, [])
     .slice(0, more ? 60 : 12);
   if (boards.loading && !boards.data) return null;
   return (
@@ -333,10 +340,10 @@ function TeamWork({ list, onOpen }: { list: Row[]; onOpen: (ws: string) => void 
       <Card title="Team activity">
         {!recent.length ? <Empty>Nothing yet. Tasks, milestones, media and boards your team adds or changes show up here.</Empty> : (
           <div className="col" style={{ gap: 6 }}>
-            {recent.map(({ r, w, project }) => (
+            {recent.map(({ r, w, project, n }) => (
               <div key={`${w.id}:${r.id}`} className="row small" style={{ gap: 8, alignItems: "baseline", cursor: "pointer" }} onClick={() => onOpen(w.id)} title={`Open ${w.name}`}>
                 <span className="dim mono" style={{ minWidth: 64 }}>{ago(r.updated_at)}</span>
-                <span><b>{names.get(r.updated_by) ?? "Someone"}</b> {verb(r)} {KIND_WORD[r.kind]} {r.fields?.title || r.fields?.name ? <b>“{String(r.fields.title ?? r.fields.name).slice(0, 80)}”</b> : null}
+                <span><b>{names.get(r.updated_by) ?? "Someone"}</b> {verb(r)} {n > 1 ? `${n} ${KIND_WORD[r.kind]} items, latest` : KIND_WORD[r.kind]} {r.fields?.title || r.fields?.name ? <b>“{String(r.fields.title ?? r.fields.name).slice(0, 80)}”</b> : null}
                   <span className="dim"> · {w.name}{project ? ` › ${project}` : ""}</span></span>
               </div>
             ))}
