@@ -2,7 +2,7 @@
    All motion lives in the vertex shader (rotation of each particle about its own axis by time × speed),
    so the CPU only uploads a few uniforms per frame and projects ~N project nodes for picking.
    Frame-capped, pausable, adaptive; never allocates per frame. Each world (worlds.ts) brings its own colours and
-   structure: BOMBSQUAD adds orbital rings, FLYWING broad wing bands and embers. */
+   structure: BOMBSQUAD adds orbital rings, CLOUD CHASERS broad wing bands and embers. */
 import { WORLDS, type WorldStyle } from "./worldDefs";
 
 export type SphereNode = {
@@ -178,7 +178,7 @@ export function layoutNodes(nodes: SphereNode[]): Map<string, V3> {
     const t1 = norm(cross(c, Math.abs(c[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]));
     const t2 = cross(c, t1);
     members.forEach((m, i) => {
-      // a world with one or two workspaces (BOMBSQUAD, FLYWING) spreads its projects over the whole globe
+      // a world with one or two workspaces (BOMBSQUAD, CLOUD CHASERS) spreads its projects over the whole globe
       if (ws.length <= 2 && members.length > 1) {
         const f = fib(i + wi * members.length, members.length * ws.length);
         return out.set(m.id, norm([f[0], f[1] * 0.75, f[2]])); // keep them off the poles, where they'd hide
@@ -509,7 +509,7 @@ export function buildParticles(nodes: SphereNode[], links: SphereLink[], dirs: M
       push(p, axis, [RIBBON[0] * beat, RIBBON[1] * beat, RIBBON[2] * beat], 1.6 + r() * 1.2, (0.05 + k * 0.025) * (k % 2 ? -1 : 1), 1, -1, r(), 0);
     }
   }
-  // FLYWING: broad mirrored bands sweeping back and up like wings
+  // CLOUD CHASERS: broad mirrored bands sweeping back and up like wings
   for (let k = 0; k < st.wings; k++) {
     for (const side of [-1, 1]) {
       const axis = norm([0.25 * side, 1, 0.35]);
@@ -521,7 +521,7 @@ export function buildParticles(nodes: SphereNode[], links: SphereLink[], dirs: M
     const d = norm([gauss(r), gauss(r), gauss(r)]), h = 1.05 + Math.pow(r(), 2.5) * 0.45;
     push([d[0] * h, d[1] * h, d[2] * h], norm([gauss(r), gauss(r), gauss(r)]), [SHELL2[0] * 0.8 * (1.6 - h), SHELL2[1] * 0.8 * (1.6 - h), SHELL2[2] * (1.6 - h)], 1.4 + r() * 1.4, 0.02 + r() * 0.04, 2, -1, r(), 0);
   }
-  // FLYWING embers: warm sparks drifting further out, a few bright
+  // CLOUD CHASERS embers: warm sparks drifting further out, a few bright
   for (let k = 0; k < Math.round(q.halo * 1.5 * st.embers); k++) {
     const d = norm([gauss(r), gauss(r) * 0.7 + 0.35, gauss(r)]), h = 1.08 + Math.pow(r(), 1.8) * 0.75, f = 1.9 - h;
     push([d[0] * h, d[1] * h, d[2] * h], norm([gauss(r), gauss(r), gauss(r)]), [RIBBON_HOT[0] * f, RIBBON_HOT[1] * f * 0.8, RIBBON_HOT[2] * f * 0.6], 1.3 + r() * (r() < 0.08 ? 3 : 1.2), 0.015 + r() * 0.03, 2, -1, r(), 0);
