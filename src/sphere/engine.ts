@@ -178,6 +178,11 @@ export function layoutNodes(nodes: SphereNode[]): Map<string, V3> {
     const t1 = norm(cross(c, Math.abs(c[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]));
     const t2 = cross(c, t1);
     members.forEach((m, i) => {
+      // a world with one or two workspaces (BOMBSQUAD, FLYWING) spreads its projects over the whole globe
+      if (ws.length <= 2 && members.length > 1) {
+        const f = fib(i + wi * members.length, members.length * ws.length);
+        return out.set(m.id, norm([f[0], f[1] * 0.75, f[2]])); // keep them off the poles, where they'd hide
+      }
       if (members.length === 1) return out.set(m.id, c);
       const a = (i / members.length) * Math.PI * 2, r = 0.2 + 0.03 * members.length;
       out.set(m.id, norm([c[0] + (t1[0] * Math.cos(a) + t2[0] * Math.sin(a)) * r, c[1] + (t1[1] * Math.cos(a) + t2[1] * Math.sin(a)) * r, c[2] + (t1[2] * Math.cos(a) + t2[2] * Math.sin(a)) * r]));

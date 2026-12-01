@@ -547,7 +547,7 @@ body.phone .desk-only { display: none !important; }
 .road-task.done { opacity: 0.6; border-left-color: var(--lime); }
 
 /* ---------- Home: three orbiting worlds (owner 2026-12-01) ---------- */
-.worlds { --rx: 41cqw; --ry: 30cqh; --ms: 74px; position: relative; height: 100%; min-height: 420px; container-type: size; isolation: isolate; }
+.worlds { --rx: 45cqw; --ry: 42cqh; --ms: 66px; position: relative; height: 100%; min-height: 420px; container-type: size; isolation: isolate; }
 .world-core { position: absolute; inset: 0; z-index: 3; transition: opacity 0.32s ease, transform 0.45s cubic-bezier(0.4, 0, 0.6, 1), filter 0.32s ease; }
 .world-core > .sphere { height: 100%; }
 .world-core.out { opacity: 0; transform: scale(0.82); filter: blur(5px); }

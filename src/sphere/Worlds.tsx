@@ -45,7 +45,8 @@ export default function Worlds({ world, setWorld, projects, counts, links, selec
         </Suspense>
       </div>
       {others.map((o, i) => (
-        <button key={o.id} className={`moon ${i ? "b" : "a"} ${launch === o.id ? "launch" : ""}`} data-w={o.id} onClick={() => go(o.id)}
+        // keyed by the focused world too: both small worlds restart together, half an orbit apart
+        <button key={`${world}:${o.id}`} className={`moon ${i ? "b" : "a"} ${launch === o.id ? "launch" : ""}`} data-w={o.id} onClick={() => go(o.id)}
           style={{ ["--mc" as string]: o.glow } as CSSProperties} aria-label={`Focus the ${o.name} world (${counts[o.id]} projects)`} title={o.tagline}>
           <span className="moon-y">
             <span className="moon-globe"><span className="moon-ring" /></span>
