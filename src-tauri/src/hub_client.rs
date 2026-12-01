@@ -1660,6 +1660,12 @@ fn share_dir() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("ptcc-hub").join("share"))
 }
 
+/// Top-bar System status (owner 2026-12-01): ONLINE only while Tailscale is connected on this PC.
+#[tauri::command(async)]
+pub fn tailscale_up() -> bool {
+    crate::phone::tailscale_status().as_ref().and_then(crate::phone::running_ip).is_some()
+}
+
 /// The hub installed on this PC, if any; whether it answers; this PC's Tailscale address; the teammate installer.
 #[tauri::command(async)]
 pub fn hub_host_status() -> Value {

@@ -292,6 +292,7 @@ pub fn run() {
             hub_client::hub_snapshot_preview,
             hub_client::hub_snapshot_publish,
             hub_client::hub_host_status,
+            hub_client::tailscale_up,
             hub_client::hub_signin_link,
             hub_client::hub_api_keys,
             hub_client::hub_owner_view,

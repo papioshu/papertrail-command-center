@@ -135,11 +135,22 @@ function ChatButton() {
 function SystemMenu({ busy, offline, status, lastRefresh }: { busy: boolean; offline: number; status: Row; lastRefresh: string | null }) {
   const [open, setOpen] = useState(false);
   const [upd, setUpd] = useState("");
-  const text = offline ? "RECONNECTING" : busy ? `${String(status.stage ?? status.state).toUpperCase()}${status.total ? ` ${status.done}/${status.total}` : ""}` : status.state === "error" ? "DEGRADED" : "ONLINE";
+  // ONLINE means this PC is on Tailscale (teammates and phones reach it only then). Checked every 15 s and on focus.
+  const [ts, setTs] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (PHONE) return; // the phone shows its own link to the PC (RECONNECTING)
+    const check = () => { api.tailscaleUp().then(setTs, () => setTs(false)); };
+    check();
+    const t = setInterval(check, 15_000);
+    window.addEventListener("focus", check);
+    return () => { clearInterval(t); window.removeEventListener("focus", check); };
+  }, []);
+  const down = !PHONE && ts === false;
+  const text = offline ? "RECONNECTING" : down ? "DISCONNECTED" : busy ? `${String(status.stage ?? status.state).toUpperCase()}${status.total ? ` ${status.done}/${status.total}` : ""}` : status.state === "error" ? "DEGRADED" : "ONLINE";
   const inner = (
     <>
       <div className="label" style={{ fontSize: 9 }}>System status</div>
-      <div className="v"><span className={`dot ${busy || offline ? "busy" : status.state === "error" ? "err" : ""}`} />{text}</div>
+      <div className="v"><span className={`dot ${down ? "err" : busy || offline ? "busy" : status.state === "error" ? "err" : ""}`} />{text}</div>
     </>
   );
   if (PHONE) return <div className="sysstat">{inner}</div>;
@@ -149,6 +160,7 @@ function SystemMenu({ busy, offline, status, lastRefresh }: { busy: boolean; off
       <button className="sysbtn" onClick={() => setOpen(!open)} aria-expanded={open} title="System: re-index, updates">{inner}</button>
       {open && (
         <div className="card sysmenu" onMouseLeave={() => setOpen(false)}>
+          {down && <div className="small" style={{ color: "var(--signal)" }}>Tailscale is off on this PC: phones and teammates can't reach it. Turn it on from the tray (or TEAM).</div>}
           <div className="dim small">Indexed {lastRefresh ? ago(lastRefresh) : "not yet"}</div>
           <button className="btn sm" disabled={busy} onClick={() => { api.refresh(); setOpen(false); }} title="Re-index projects, git and sessions">Re-index now</button>
           <button className="btn sm" onClick={check}>Check for updates</button>
