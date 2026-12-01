@@ -21,8 +21,9 @@ fn secretish(name: &str) -> bool {
     ["password", "credential", "token", "api key", "apikey", "api_key", ".env", "seed phrase", "private key"].iter().any(|w| n.contains(w))
 }
 
-/// Vault notes whose path holds every word of `q` (newest first; empty `q` = the most recent), at most 40.
-pub fn find_notes(root: &Path, q: &str) -> Vec<Value> {
+/// Vault notes whose path holds every word of `q`, at most 40. Most relevant first: notes in the board's own project
+/// folder (`near`, vault-relative), then notes whose file name has the words, then the newest.
+pub fn find_notes(root: &Path, q: &str, near: Option<&str>) -> Vec<Value> {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<(i64, String)>, budget: &mut usize) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
         for e in rd.flatten() {
@@ -41,8 +42,11 @@ pub fn find_notes(root: &Path, q: &str) -> Vec<Value> {
     walk(root, root, &mut all, &mut 20_000);
     let words: Vec<String> = q.to_lowercase().split_whitespace().map(String::from).collect();
     all.retain(|(_, rel)| { let l = rel.to_lowercase(); words.iter().all(|w| l.contains(w.as_str())) });
-    all.sort_by(|a, b| b.0.cmp(&a.0));
-    all.into_iter().take(40).map(|(_, rel)| json!({ "path": rel, "name": rel.rsplit('/').next().unwrap_or("").trim_end_matches(".md") })).collect()
+    let near = near.map(|n| format!("{}/", n.trim_end_matches('/').to_lowercase())).filter(|n| n.len() > 1);
+    let is_near = |rel: &str| near.as_deref().is_some_and(|n| rel.to_lowercase().starts_with(n));
+    let name_hit = |rel: &str| { let f = rel.rsplit('/').next().unwrap_or("").to_lowercase(); !words.is_empty() && words.iter().all(|w| f.contains(w.as_str())) };
+    all.sort_by_key(|(t, rel)| (!is_near(rel), !name_hit(rel), -t));
+    all.into_iter().take(40).map(|(_, rel)| json!({ "path": rel, "name": rel.rsplit('/').next().unwrap_or("").trim_end_matches(".md"), "near": is_near(&rel) })).collect()
 }
 
 /// A note path from a board link, resolved inside the vault (no `..`, no absolute paths, must exist).
@@ -102,8 +106,11 @@ fn boards_dir(st: &State<AppState>, project: &str) -> R<(String, PathBuf)> {
 }
 
 #[tauri::command(async)]
-pub fn vault_notes(st: State<AppState>, q: String) -> R<Vec<Value>> {
-    Ok(find_notes(&vault(&st)?, &q))
+pub fn vault_notes(st: State<AppState>, q: String, near: Option<String>) -> R<Vec<Value>> {
+    let root = vault(&st)?;
+    // `near`: the local project whose vault folder this board belongs to.
+    let dir = near.and_then(|id| boards_dir(&st, &id).ok()).and_then(|(_, d)| d.parent()?.strip_prefix(&root).ok().map(|r| r.to_string_lossy().replace('\\', "/")));
+    Ok(find_notes(&root, &q, dir.as_deref()))
 }
 
 #[tauri::command(async)]
@@ -155,11 +162,21 @@ mod tests {
         for f in ["02 Projects/Fly/Shot list.md", "02 Projects/Fly/api keys.md", "66 MEDIA ARCHIVE/x.md", ".obsidian/y.md", "README.md"] {
             std::fs::write(root.join(f), "x").unwrap();
         }
-        let names = |q: &str| find_notes(&root, q).iter().map(|v| v["path"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let names = |q: &str| find_notes(&root, q, None).iter().map(|v| v["path"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         let mut all = names("");
         all.sort();
         assert_eq!(all, ["02 Projects/Fly/Shot list.md", "README.md"], "no media, dot folders or secret-looking notes");
         assert_eq!(names("fly shot"), ["02 Projects/Fly/Shot list.md"]);
+        // The board's own project folder first, then file-name matches, then the rest.
+        std::fs::create_dir_all(root.join("02 Projects/Other")).unwrap();
+        std::fs::write(root.join("02 Projects/Other/Shot notes.md"), "x").unwrap();
+        std::fs::write(root.join("02 Projects/Fly/Budget.md"), "x").unwrap();
+        let near = |q: &str| find_notes(&root, q, Some("02 Projects/Fly")).iter().map(|v| (v["name"].as_str().unwrap().to_string(), v["near"] == true)).collect::<Vec<_>>();
+        let r = near("");
+        assert!(r[0].1 && r[1].1 && !r[2].1, "{r:?}");
+        assert_eq!(near("shot"), [("Shot list".to_string(), true), ("Shot notes".to_string(), false)]);
+        let r = find_notes(&root, "fly", Some("02 Projects/Other"));
+        assert_eq!(r.len(), 2, "folder words still match");
 
         assert!(resolve(&root, "02 Projects/Fly/Shot list.md").is_ok());
         for bad in ["../x.md", "02 Projects/../README.md", "C:/Windows/x.md", "/README.md", "02 Projects/Fly", "missing.md", "02 Projects//Fly/Shot list.md"] {

@@ -62,7 +62,7 @@ const stamp = () => new Date().toISOString().slice(0, 16).replace("T", " ").repl
 // "@Profit" in a comment notifies Profit (desktop); shown highlighted.
 const withMentions = (t: string) => t.split(/(@[\w.-]+)/).map((part, i) => (i % 2 ? <b key={i} className="mention">{part}</b> : part));
 
-export default function BoardCanvas({ ws, board, b, me, canDraw, onBack, onErr, reload }: { ws: string; board: Row; b: Row; me: string; canDraw: boolean; onBack: () => void; onErr: (e: string) => void; reload: () => void }) {
+export default function BoardCanvas({ ws, wsName = "", board, b, me, canDraw, onBack, onErr, reload }: { ws: string; wsName?: string; board: Row; b: Row; me: string; canDraw: boolean; onBack: () => void; onErr: (e: string) => void; reload: () => void }) {
   const [xapi, setXapi] = useState<ExcalidrawImperativeAPI | null>(null);
   const [status, setStatus] = useState("");
   const [versionsOpen, setVersionsOpen] = useState(false);
@@ -381,14 +381,19 @@ export default function BoardCanvas({ ws, board, b, me, canDraw, onBack, onErr, 
   // project's vault folder (PNG + Markdown note) after a preview of the exact files and text. Nothing is replaced.
   const [targets, setTargets] = useState<Row[] | null>(null); // projects with a vault folder; null = no vault here
   useEffect(() => { api.vaultBoardTargets().then(setTargets, () => setTargets(null)); }, []);
+  // The board's own vault project: the local project shared into this hub project, else one named like the project,
+  // else like the workspace (a "Boards" project in BOMBSQUAD belongs to BOMBSQUAD). Its notes are listed first.
+  const projName = String((b.projects ?? []).find((p: Row) => p.id === project)?.name ?? "").toLowerCase();
+  const named = (n: string) => targets?.find((t) => n && String(t.name).toLowerCase() === n);
+  const home = targets?.find((t) => t.id === b.links?.[project]) ?? named(projName) ?? named(wsName.toLowerCase());
   const [vaultOpen, setVaultOpen] = useState<"" | "link" | "save">("");
   const [noteQ, setNoteQ] = useState("");
   const [found, setFound] = useState<Row[]>([]);
   useEffect(() => {
     if (vaultOpen !== "link") return;
-    const t = window.setTimeout(() => api.vaultNotes(noteQ).then(setFound, (e) => setStatus(String(e))), 200);
+    const t = window.setTimeout(() => api.vaultNotes(noteQ, home?.id).then(setFound, (e) => setStatus(String(e))), 200);
     return () => window.clearTimeout(t);
-  }, [vaultOpen, noteQ]);
+  }, [vaultOpen, noteQ, home?.id]);
   const selected = () => new Set(xapi ? Object.keys(xapi.getAppState().selectedElementIds ?? {}) : []);
   const linkNote = (path: string | null) => {
     const ids = selected();
@@ -416,9 +421,7 @@ export default function BoardCanvas({ ws, board, b, me, canDraw, onBack, onErr, 
   const openSave = () => {
     if (vaultOpen === "save") { setVaultOpen(""); return; }
     setVaultOpen("save");
-    const linked = b.links?.[project];
-    const projName = String((b.projects ?? []).find((p: Row) => p.id === project)?.name ?? "").toLowerCase();
-    const pick = targets?.find((t) => t.id === linked) ?? targets?.find((t) => String(t.name).toLowerCase() === projName) ?? targets?.[0];
+    const pick = home ?? targets?.[0];
     if (pick) prepVault(String(pick.id)); else setBos(null);
   };
   const writeVault = async () => {
@@ -458,10 +461,13 @@ export default function BoardCanvas({ ws, board, b, me, canDraw, onBack, onErr, 
           <div className="small dim">Select items on the board, then pick a Book of Secrets note. Its link ↗ opens the note on a PC that has it.</div>
           <input className="input" autoFocus placeholder="Search notes, e.g. fly shot list" aria-label="Search Book of Secrets notes" value={noteQ} onChange={(e) => setNoteQ(e.target.value)} />
           <div className="col" style={{ gap: 2, maxHeight: 260, overflow: "auto" }}>
-            {!found.length ? <div className="dim small">No notes match.</div> : found.map((n: Row) => (
-              <button key={n.path} className="btn sm ghost" style={{ justifyContent: "flex-start", textAlign: "left" }} title={n.path} onClick={() => linkNote(String(n.path))}>
+            {!found.length ? <div className="dim small">No notes match.</div> : found.map((n: Row, i: number) => (
+              <div key={n.path} className="col" style={{ gap: 2 }}>
+              {(i === 0 || found[i - 1].near !== n.near) && <div className="dim small" style={{ marginTop: i ? 6 : 0 }}>{n.near ? `In ${home?.name ?? "this project"}` : "Elsewhere in the Book of Secrets"}</div>}
+              <button className="btn sm ghost" style={{ justifyContent: "flex-start", textAlign: "left" }} title={n.path} onClick={() => linkNote(String(n.path))}>
                 <b>{n.name}</b>&nbsp;<span className="dim small">{String(n.path).split("/").slice(0, -1).join(" › ")}</span>
               </button>
+              </div>
             ))}
           </div>
           <div className="row" style={{ gap: 6 }}>

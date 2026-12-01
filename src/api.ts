@@ -120,7 +120,7 @@ export const api = {
   openPath: (path: string) => call<void>("open_path", { path }),
   openUrl: (url: string) => call<void>("open_url", { url }),
   // Boards B6 (D063): Book of Secrets notes on boards; PC only.
-  vaultNotes: (q: string) => call<Row[]>("vault_notes", { q }),
+  vaultNotes: (q: string, near?: string) => call<Row[]>("vault_notes", { q, near: near ?? null }),
   vaultNoteOpen: (path: string) => call<void>("vault_note_open", { path }),
   vaultBoardTargets: () => call<Row[]>("vault_board_targets"),
   vaultBoardSave: (project: string, title: string, stamp: string, png: string, md: string, dry = false) => call<string[]>("vault_board_save", { project, title, stamp, png, md, dry }),

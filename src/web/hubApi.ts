@@ -67,7 +67,7 @@ export const api = {
   },
   hubMe: () => http("GET", "/v1/me"),
   // The Book of Secrets lives on Paper's PC: not reachable from the iPhone/iPad board.
-  vaultNotes: (_q: string): Promise<Row[]> => Promise.reject(new Error("The Book of Secrets opens on the PC app.")),
+  vaultNotes: (_q: string, _near?: string): Promise<Row[]> => Promise.reject(new Error("The Book of Secrets opens on the PC app.")),
   vaultNoteOpen: (_path: string): Promise<void> => Promise.reject(new Error("Book of Secrets notes open on the PC app.")),
   vaultBoardTargets: (): Promise<Row[]> => Promise.reject(new Error("The Book of Secrets opens on the PC app.")),
   vaultBoardSave: (..._a: string[]): Promise<string[]> => Promise.reject(new Error("The Book of Secrets opens on the PC app.")),

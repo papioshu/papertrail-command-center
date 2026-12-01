@@ -1046,7 +1046,7 @@ function WorkspacePage({ w, me, onBack, onErr }: { w: Row; me: string; onBack: (
           </div>
         ) : <Empty>{can(b.role, "admin") ? "No shared projects yet. Open ADMIN to create one or share a project from this PC." : "No shared projects you can see yet."}</Empty>)}
         {tab === "tasks" && <Tasks ws={w.id} b={b} project={project} local={local} me={me} onErr={onErr} reload={board.reload} />}
-        {tab === "boards" && <Boards ws={w.id} b={b} project={project} me={me} onErr={onErr} reload={board.reload} />}
+        {tab === "boards" && <Boards ws={w.id} wsName={String(w.name ?? "")} b={b} project={project} me={me} onErr={onErr} reload={board.reload} />}
         {tab === "media" && <Media ws={w.id} b={b} project={project} onErr={onErr} reload={board.reload} />}
         {(tab === "map" || tab === "files") && <Structure key={project + tab} ws={w.id} b={b} project={project} glow={br.glow} mode={tab} local={local} me={me} onErr={onErr} reload={board.reload} />}
         {tab === "chats" && (project ? <LocalChats local={local} /> : <Empty>Pick a project above to see its chats from this PC.</Empty>)}
