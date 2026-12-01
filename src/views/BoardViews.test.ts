@@ -30,6 +30,11 @@ describe("Book of Secrets note", () => {
     expect(vaultNote("Pitch", "FLY", "2026-12-01 17:00", "Pitch 1.png", els, [{ who: "Rich", text: "move\nthis" }])).toBe(
       "# Pitch\n\nBoard in FLY, saved 2026-12-01 17:00 from Command Center (BOARDS).\n\n![[Pitch 1.png]]\n\n## On the board\n- first\n- second / line\n\n" +
       "## Linked notes\n- [[02 Projects/Fly/Shot list|Shot list]]\n\n## Open comments\n- **Rich:** move / this\n");
+    // Teammates' text can't run in Obsidian (Dataview/Templater) or break out of a wikilink.
+    const bad = [{ type: "text", x: 0, y: 0, text: "`$= dv.x()` <% tp %>" },
+      { type: "rectangle", x: 0, y: 0, link: "ptcc-note:" + encodeURIComponent("x]]\n`$=1`.md") }, { type: "rectangle", x: 0, y: 0, link: "ptcc-note:%E0%A4%A" }];
+    expect(vaultNote("`T`", "P", "t", "B.png", bad, [{ who: "<b>", text: "`= 1`" }])).toBe(
+      "# 'T'\n\nBoard in P, saved t from Command Center (BOARDS).\n\n![[B.png]]\n\n## On the board\n- '$= dv.x()' &lt;% tp %&gt;\n\n## Open comments\n- **&lt;b&gt;:** '= 1'\n");
     expect(vaultNote("B", "P", "t", "B.png", [], [])).toBe("# B\n\nBoard in P, saved t from Command Center (BOARDS).\n\n![[B.png]]\n");
   });
 });

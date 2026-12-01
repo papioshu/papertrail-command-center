@@ -60,7 +60,8 @@ pub fn resolve(root: &Path, rel: &str) -> R<PathBuf> {
 
 /// File names a board save writes: `<title> <stamp>.png` / `.md`, with characters Windows refuses removed.
 pub fn file_base(title: &str, stamp: &str) -> String {
-    let t: String = title.chars().map(|c| if r#"<>:"/\|?*"#.contains(c) || c.is_control() { ' ' } else { c }).collect();
+    // Windows-reserved characters, plus those that would break the note's ![[embed]] or start inline code.
+    let t: String = title.chars().map(|c| if r#"<>:"/\|?*`[]#^"#.contains(c) || c.is_control() { ' ' } else { c }).collect();
     let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
     let t: String = t.trim_matches('.').chars().take(80).collect();
     format!("{} {stamp}", if t.is_empty() { "Board" } else { &t })
@@ -166,6 +167,7 @@ mod tests {
         }
 
         assert_eq!(file_base("Pitch: v2 / final?", "2026-12-01 1700"), "Pitch v2 final 2026-12-01 1700");
+        assert_eq!(file_base("a `= x` [[b]]", "1"), "a = x b 1");
         assert_eq!(file_base("..", "1"), "Board 1");
         let dir = root.join("02 Projects/Fly/Boards");
         let out = write_new(&dir, "B 1", b"\x89PNG", "# B").unwrap();
