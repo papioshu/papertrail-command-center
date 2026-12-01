@@ -407,7 +407,7 @@ export default function BoardCanvas({ ws, board, b, me, canDraw, onBack, onErr, 
       const elements = xapi.getSceneElements();
       const blob = await exportToBlob({ elements, appState: { ...xapi.getAppState(), exportBackground: true, exportWithDarkMode: true }, files: xapi.getFiles(), mimeType: "image/png", exportPadding: 32 });
       const projName = String((b.projects ?? []).find((p: Row) => p.id === project)?.name ?? "this workspace");
-      const md = vaultNote(title, projName, new Date().toISOString().slice(0, 16).replace("T", " "), paths[0].split(/[\\/]/).pop()!, elements as never,
+      const md = vaultNote(title, projName, new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC", paths[0].split(/[\\/]/).pop()!, elements as never,
         pins.filter((p) => !p.fields?.done).map((p) => ({ who: nameOf(p.created_by), text: String(p.fields?.text ?? "") })));
       setBos({ target, stamp: when, png: await dataUrl(blob), md, paths });
       setStatus("");
