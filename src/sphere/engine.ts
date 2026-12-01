@@ -500,7 +500,7 @@ export function buildParticles(nodes: SphereNode[], links: SphereLink[], dirs: M
   }
   // BOMBSQUAD: tight orbital rings standing off the surface, each on its own tilt, turning at different speeds
   for (let k = 0; k < st.rings; k++) {
-    const axis = norm([Math.sin(k * 2.1) * 0.45, 1, Math.cos(k * 2.1) * 0.45]);
+    const axis = norm([Math.sin(k * 2.1) * 1.1, 1, Math.cos(k * 2.1) * 1.1]); // ~48° tilts: they read as rings, not lines
     const u1 = norm(cross(axis, [1, 0, 0])), u2 = cross(axis, u1), R = 1.16 + k * 0.08, n = Math.round(q.ribbonPts * 0.55);
     for (let j = 0; j < n; j++) {
       const a = (j / n) * Math.PI * 2, jit = gauss(r) * 0.006;
