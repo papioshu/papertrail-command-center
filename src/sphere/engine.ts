@@ -1,7 +1,9 @@
 /* Particle sphere engine: raw WebGL2, one draw call for particles, one for link arcs.
    All motion lives in the vertex shader (rotation of each particle about its own axis by time × speed),
    so the CPU only uploads a few uniforms per frame and projects ~N project nodes for picking.
-   Frame-capped, pausable, adaptive; never allocates per frame. */
+   Frame-capped, pausable, adaptive; never allocates per frame. Each world (worlds.ts) brings its own colours and
+   structure: BOMBSQUAD adds orbital rings, FLYWING broad wing bands and embers. */
+import { WORLDS, type WorldStyle } from "./worldDefs";
 
 export type SphereNode = {
   id: string;
@@ -116,6 +118,7 @@ const GFS = `#version 300 es
 precision mediump float;
 uniform vec2 u_center;
 uniform float u_rad, u_mode, u_glow;
+uniform vec3 u_atmo;
 out vec4 o;
 void main() {
   float d = length(gl_FragCoord.xy - u_center) / u_rad;
@@ -127,7 +130,7 @@ void main() {
     float inner = (1.0 - smoothstep(0.0, 1.05, d)) * 0.13 + smoothstep(0.45, 1.0, d) * step(d, 1.0) * 0.16;
     float rim = exp(-pow((d - 0.995) * 11.0, 2.0)) * 0.42;
     float halo = exp(-max(d - 1.0, 0.0) * 5.0) * step(1.0, d) * 0.16;
-    vec3 c = vec3(0.16, 0.30, 1.0) * (inner + rim + halo) * u_glow;
+    vec3 c = u_atmo * (inner + rim + halo) * u_glow;
     o = vec4(c, max(c.r, max(c.g, c.b)));
   }
 }`;
@@ -202,10 +205,6 @@ export function qualityTier(): Quality {
   return { shell: 6000, ribbons: 4, ribbonPts: 900, halo: 300, cluster: 80 };
 }
 
-const SHELL: V3 = [0.22, 0.45, 1.0];
-const SHELL2: V3 = [0.45, 0.78, 1.0];
-const RIBBON: V3 = [0.72, 0.62, 1.0];
-const RIBBON_HOT: V3 = [1.0, 0.72, 0.95];
 
 /** Every engine ever created that hasn't been disposed. A new engine disposes the rest, so no orphaned
  *  render loop can keep drawing into a detached canvas. */
@@ -245,7 +244,7 @@ export class SphereEngine {
   reduced = false;
   onFrame?: () => void;
 
-  constructor(private canvas: HTMLCanvasElement, nodes: SphereNode[], links: SphereLink[], q: Quality) {
+  constructor(private canvas: HTMLCanvasElement, nodes: SphereNode[], links: SphereLink[], q: Quality, private style: WorldStyle = WORLDS[0].style) {
     for (const old of [...LIVE]) old.dispose();
     LIVE.add(this);
     const gl = canvas.getContext("webgl2", { antialias: false, alpha: true, premultipliedAlpha: true, powerPreference: "low-power" });
@@ -254,13 +253,13 @@ export class SphereEngine {
     this.prog = program(gl, VS, FS);
     this.lprog = program(gl, LVS, LFS);
     this.gprog = program(gl, GVS, GFS);
-    for (const n of ["u_center", "u_rad", "u_mode", "u_glow"]) this.gu[n] = gl.getUniformLocation(this.gprog, n);
+    for (const n of ["u_center", "u_rad", "u_mode", "u_glow", "u_atmo"]) this.gu[n] = gl.getUniformLocation(this.gprog, n);
     for (const n of ["u_model", "u_time", "u_dist", "u_focal", "u_aspect", "u_dpr", "u_hover", "u_hoverAge", "u_focus", "u_ws"]) this.u[n] = gl.getUniformLocation(this.prog, n);
     for (const n of ["u_model", "u_time", "u_dist", "u_focal", "u_aspect", "u_lcolor"]) this.lu[n] = gl.getUniformLocation(this.lprog, n);
     this.dirs = layoutNodes(nodes);
     nodes.forEach((n, i) => this.nodeIndex.set(n.id, i));
     [...new Set(nodes.map((n) => n.workspace))].sort().forEach((w, i) => this.wsIndex.set(w, i));
-    const { data, count, trimmable } = buildParticles(nodes, links, this.dirs, q);
+    const { data, count, trimmable } = buildParticles(nodes, links, this.dirs, q, style);
     this.count = this.drawCount = count;
     this.trimmable = trimmable;
     this.vao = gl.createVertexArray()!;
@@ -326,6 +325,7 @@ export class SphereEngine {
     gl.uniform2f(this.gu.u_center, this.canvas.width / 2, this.canvas.height / 2);
     gl.uniform1f(this.gu.u_rad, radPx);
     gl.uniform1f(this.gu.u_glow, 1.0 + 0.05 * Math.sin(this.time * 0.5));
+    gl.uniform3f(this.gu.u_atmo, ...this.style.atmo);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.uniform1f(this.gu.u_mode, 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -335,7 +335,7 @@ export class SphereEngine {
     gl.useProgram(this.lprog);
     gl.uniformMatrix3fv(this.lu.u_model, false, m);
     gl.uniform1f(this.lu.u_dist, this.dist); gl.uniform1f(this.lu.u_focal, this.focal()); gl.uniform1f(this.lu.u_aspect, aspect);
-    gl.uniform1f(this.lu.u_time, this.time); gl.uniform3f(this.lu.u_lcolor, 0.7, 0.6, 1.0);
+    gl.uniform1f(this.lu.u_time, this.time); gl.uniform3f(this.lu.u_lcolor, ...this.style.line);
     gl.bindVertexArray(this.lvao);
     gl.drawArrays(gl.LINES, 0, this.lineCount);
     gl.useProgram(this.prog);
@@ -414,7 +414,8 @@ function program(gl: WebGL2RenderingContext, vs: string, fs: string) {
 }
 
 /** Order: node cores, node clusters, pulses, trails, ribbons, halo, then shell (trimmable). */
-export function buildParticles(nodes: SphereNode[], links: SphereLink[], dirs: Map<string, V3>, q: Quality) {
+export function buildParticles(nodes: SphereNode[], links: SphereLink[], dirs: Map<string, V3>, q: Quality, st: WorldStyle = WORLDS[0].style) {
+  const [SHELL, SHELL2] = st.shell, RIBBON = st.ribbon, RIBBON_HOT = st.ribbonHot;
   const r = rng(7);
   const rows: number[] = [];
   const wsIds = [...new Set(nodes.map((n) => n.workspace))].sort();
@@ -469,13 +470,10 @@ export function buildParticles(nodes: SphereNode[], links: SphereLink[], dirs: M
       push(q, Y, [0.62 * g, 0.5 * g, 1.0 * g], 4.2, 0, 2, -1, t, 0);
     }
   }
-  // ribbons: wobbling bands around random axes; rotating about their axis makes them flow along themselves
-  for (let k = 0; k < q.ribbons; k++) {
-    const axis = norm([gauss(r), gauss(r), gauss(r)]);
+  // ribbons: wobbling bands around an axis; rotating about their axis makes them flow along themselves
+  const band = (axis: V3, lat: number, span: number, wob: number, freq: number, width: number, speed: number, pts: number, rise = 0) => {
     const u1 = norm(cross(axis, Math.abs(axis[1]) < 0.9 ? Y : [1, 0, 0])), u2 = cross(axis, u1);
-    const lat = (r() - 0.5) * 1.1, span = 1.2 + r() * 1.6, wob = 0.18 + r() * 0.2, freq = 2 + Math.floor(r() * 3), width = 0.18 + r() * 0.14;
-    const speed = (0.06 + r() * 0.08) * (r() < 0.5 ? -1 : 1);
-    for (let j = 0; j < q.ribbonPts; j++) {
+    for (let j = 0; j < pts; j++) {
       const s = r() * span, across = gauss(r) * width * 0.35;
       const la = lat + wob * Math.sin(s * freq) + across;
       const p = norm([
@@ -483,18 +481,45 @@ export function buildParticles(nodes: SphereNode[], links: SphereLink[], dirs: M
         u1[1] * Math.cos(s) * Math.cos(la) + u2[1] * Math.sin(s) * Math.cos(la) + axis[1] * Math.sin(la),
         u1[2] * Math.cos(s) * Math.cos(la) + u2[2] * Math.sin(s) * Math.cos(la) + axis[2] * Math.sin(la),
       ]);
-      const h = 1.015 + Math.abs(across) * 0.35 + 0.035 * Math.sin(s * freq * 1.7 + across * 9);
+      const h = 1.015 + Math.abs(across) * 0.35 + 0.035 * Math.sin(s * freq * 1.7 + across * 9) + rise * (s / span);
       const edge = Math.pow(Math.min(1, Math.min(s, span - s) / 0.35), 1.5); // taper the ends
       const hot = Math.max(0, 1 - Math.abs(across) / (width * 0.5));
       const k = hot * 0.85;
       const c: V3 = [RIBBON[0] + (RIBBON_HOT[0] - RIBBON[0]) * k, RIBBON[1] + (RIBBON_HOT[1] - RIBBON[1]) * k, RIBBON[2] + (RIBBON_HOT[2] - RIBBON[2]) * k];
       push([p[0] * h, p[1] * h, p[2] * h], axis, [c[0] * edge * 1.15, c[1] * edge * 1.1, c[2] * edge * 1.15], 1.8 + r() * 1.5, speed, 1, -1, r(), 0);
     }
+  };
+  for (let k = 0; k < Math.round(q.ribbons * st.ribbons); k++) {
+    const axis = norm([gauss(r), gauss(r), gauss(r)]);
+    band(axis, (r() - 0.5) * st.ribbonLat, 1.2 + r() * 1.6, 0.18 + r() * 0.2, 2 + Math.floor(r() * 3), 0.18 + r() * 0.14, (0.06 + r() * 0.08) * (r() < 0.5 ? -1 : 1), q.ribbonPts);
+  }
+  // BOMBSQUAD: tight orbital rings standing off the surface, each on its own tilt, turning at different speeds
+  for (let k = 0; k < st.rings; k++) {
+    const axis = norm([Math.sin(k * 2.1) * 0.45, 1, Math.cos(k * 2.1) * 0.45]);
+    const u1 = norm(cross(axis, [1, 0, 0])), u2 = cross(axis, u1), R = 1.16 + k * 0.08, n = Math.round(q.ribbonPts * 0.55);
+    for (let j = 0; j < n; j++) {
+      const a = (j / n) * Math.PI * 2, jit = gauss(r) * 0.006;
+      const p: V3 = [(u1[0] * Math.cos(a) + u2[0] * Math.sin(a)) * (R + jit), (u1[1] * Math.cos(a) + u2[1] * Math.sin(a)) * (R + jit), (u1[2] * Math.cos(a) + u2[2] * Math.sin(a)) * (R + jit)];
+      const beat = 0.55 + 0.45 * Math.pow(Math.abs(Math.sin(a * (3 + k))), 6); // brighter beads along the ring
+      push(p, axis, [RIBBON[0] * beat, RIBBON[1] * beat, RIBBON[2] * beat], 1.6 + r() * 1.2, (0.05 + k * 0.025) * (k % 2 ? -1 : 1), 1, -1, r(), 0);
+    }
+  }
+  // FLYWING: broad mirrored bands sweeping back and up like wings
+  for (let k = 0; k < st.wings; k++) {
+    for (const side of [-1, 1]) {
+      const axis = norm([0.25 * side, 1, 0.35]);
+      band(axis, 0.32 * side, 2.3, 0.12, 2, 0.42, 0.05 * side, Math.round(q.ribbonPts * 0.8), 0.22 + k * 0.08);
+    }
   }
   // halo: sparse stray particles drifting just outside the shell
   for (let k = 0; k < q.halo; k++) {
     const d = norm([gauss(r), gauss(r), gauss(r)]), h = 1.05 + Math.pow(r(), 2.5) * 0.45;
-    push([d[0] * h, d[1] * h, d[2] * h], norm([gauss(r), gauss(r), gauss(r)]), [0.35 * (1.6 - h), 0.55 * (1.6 - h), 1.0 * (1.6 - h)], 1.4 + r() * 1.4, 0.02 + r() * 0.04, 2, -1, r(), 0);
+    push([d[0] * h, d[1] * h, d[2] * h], norm([gauss(r), gauss(r), gauss(r)]), [SHELL2[0] * 0.8 * (1.6 - h), SHELL2[1] * 0.8 * (1.6 - h), SHELL2[2] * (1.6 - h)], 1.4 + r() * 1.4, 0.02 + r() * 0.04, 2, -1, r(), 0);
+  }
+  // FLYWING embers: warm sparks drifting further out, a few bright
+  for (let k = 0; k < Math.round(q.halo * 1.5 * st.embers); k++) {
+    const d = norm([gauss(r), gauss(r) * 0.7 + 0.35, gauss(r)]), h = 1.08 + Math.pow(r(), 1.8) * 0.75, f = 1.9 - h;
+    push([d[0] * h, d[1] * h, d[2] * h], norm([gauss(r), gauss(r), gauss(r)]), [RIBBON_HOT[0] * f, RIBBON_HOT[1] * f * 0.8, RIBBON_HOT[2] * f * 0.6], 1.3 + r() * (r() < 0.08 ? 3 : 1.2), 0.015 + r() * 0.03, 2, -1, r(), 0);
   }
   const before = rows.length / FLOATS;
   // shell: faint, near-uniform surface dust (additive blending makes the rim glow on its own)
@@ -502,7 +527,7 @@ export function buildParticles(nodes: SphereNode[], links: SphereLink[], dirs: M
     const d = fib(k, q.shell);
     const j = norm([d[0] + gauss(r) * 0.012, d[1] + gauss(r) * 0.012, d[2] + gauss(r) * 0.012]);
     const t = r();
-    const c: V3 = [SHELL[0] + (SHELL2[0] - SHELL[0]) * t, SHELL[1] + (SHELL2[1] - SHELL[1]) * t, SHELL[2]];
+    const c: V3 = [SHELL[0] + (SHELL2[0] - SHELL[0]) * t, SHELL[1] + (SHELL2[1] - SHELL[1]) * t, SHELL[2] + (SHELL2[2] - SHELL[2]) * t];
     const b = 0.45 + r() * 0.45;
     push(j, norm([gauss(r), gauss(r), gauss(r)]), [c[0] * b, c[1] * b, c[2] * b], 1.6 + r() * 1.3, 0.01 + r() * 0.015, 0, -1, r(), 0);
   }

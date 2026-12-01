@@ -21,19 +21,13 @@ import { syncTeamCalendars } from "./calsync";
 import GhostButton from "./Ghost";
 
 // PapertrailOS bracketed bottom navigation.
-const NAV: [View, string][] = [
-  ["overview", "OVERVIEW"],
-  ["projects", "PROJECTS"],
-  ["actions", "ACTIONS"],
-  ["team", "TEAM"],
-  ["calendar", "CALENDAR"],
-  ["chat", "CHAT"],
-  ["agents", "AGENTS"],
-  ["launchpad", "LAUNCHPAD"],
-  ["graph", "THE GRAPH"],
-  ["discovery", "DISCOVERY"],
-  ["timeline", "TIMELINE"],
-  ["settings", "SETTINGS"],
+// Every view stays; grouped so the bar reads as four kinds of place instead of twelve equal words.
+const NAV_GROUPS: { name: string; items: [View, string][] }[] = [
+  { name: "Work", items: [["overview", "OVERVIEW"], ["projects", "PROJECTS"], ["actions", "ACTIONS"], ["calendar", "CALENDAR"]] },
+  { name: "Team", items: [["team", "TEAM"], ["chat", "CHAT"]] },
+  { name: "Agents", items: [["agents", "AGENTS"], ["launchpad", "LAUNCHPAD"]] },
+  { name: "Intel", items: [["graph", "THE GRAPH"], ["discovery", "DISCOVERY"], ["timeline", "TIMELINE"]] },
+  { name: "System", items: [["settings", "SETTINGS"]] },
 ];
 
 /** TEAM from the phone or Paper's Command Center (D057): workspaces are edited on the team page, signed in as
@@ -87,6 +81,7 @@ function UpdateButton() {
     setLabel("Updating…");
     api.updateInstall().catch((e) => { setLabel("Update"); alertless(String(e)); });
   };
+  if (!ready) return null; // checking by hand lives in the System menu
   return (
     <button className={`btn sm desk-only${ready ? " primary" : ""}`} onClick={click} disabled={label === "Updating…"}
       title={ready ? "A new build is ready: installs it and reopens the app" : "Check your team's hub for a new build"}>
@@ -130,6 +125,34 @@ function ChatButton() {
               onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && save()} />
             <button className="btn sm" onClick={save}>Save open chat</button>
           </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** System status, with the utility actions folded in (owner 2026-12-01: fewer loud buttons up top). */
+function SystemMenu({ busy, offline, status, lastRefresh }: { busy: boolean; offline: number; status: Row; lastRefresh: string | null }) {
+  const [open, setOpen] = useState(false);
+  const [upd, setUpd] = useState("");
+  const text = offline ? "RECONNECTING" : busy ? `${String(status.stage ?? status.state).toUpperCase()}${status.total ? ` ${status.done}/${status.total}` : ""}` : status.state === "error" ? "DEGRADED" : "ONLINE";
+  const inner = (
+    <>
+      <div className="label" style={{ fontSize: 9 }}>System status</div>
+      <div className="v"><span className={`dot ${busy || offline ? "busy" : status.state === "error" ? "err" : ""}`} />{text}</div>
+    </>
+  );
+  if (PHONE) return <div className="sysstat">{inner}</div>;
+  const check = () => { setUpd("Checking…"); api.updateCheck().then((r) => setUpd(r.available ? "A new build is ready: use UPDATE READY up top" : r.published ? "Up to date" : "No team build published yet"), (e) => setUpd(String(e))); };
+  return (
+    <div className="sysstat" style={{ position: "relative" }}>
+      <button className="sysbtn" onClick={() => setOpen(!open)} aria-expanded={open} title="System: re-index, updates">{inner}</button>
+      {open && (
+        <div className="card sysmenu" onMouseLeave={() => setOpen(false)}>
+          <div className="dim small">Indexed {lastRefresh ? ago(lastRefresh) : "not yet"}</div>
+          <button className="btn sm" disabled={busy} onClick={() => { api.refresh(); setOpen(false); }} title="Re-index projects, git and sessions">Re-index now</button>
+          <button className="btn sm" onClick={check}>Check for updates</button>
+          {upd && <div className="small">{upd}</div>}
         </div>
       )}
     </div>
@@ -250,14 +273,7 @@ export default function App() {
           {PHONE ? null : <UpdateButton />}
           {PHONE ? null : <GhostButton />}
           {PHONE ? null : <ChatButton />}
-          <button className="btn sm desk-only" onClick={() => api.refresh()} disabled={busy} title="Re-index projects, git and sessions">Refresh</button>
-          <div className="sysstat">
-            <div className="label" style={{ fontSize: 9 }}>System status</div>
-            <div className="v">
-              <span className={`dot ${busy || offline ? "busy" : status.state === "error" ? "err" : ""}`} />
-              {offline ? "RECONNECTING" : busy ? `${String(status.stage ?? status.state).toUpperCase()}${status.total ? ` ${status.done}/${status.total}` : ""}` : status.state === "error" ? "DEGRADED" : "ONLINE"}
-            </div>
-          </div>
+          <SystemMenu busy={busy} offline={offline} status={status} lastRefresh={lastRefresh} />
           <div className="ptbadge">PT</div>
         </header>
         <main className="main">
@@ -273,8 +289,11 @@ export default function App() {
           {notice && <span style={{ color: "var(--signal)", cursor: "pointer" }} onClick={() => setNotice(null)}>{notice} ✕</span>}
           <nav className="bnav">
             <span className="br">[</span>
-            {NAV.filter(([k]) => !PHONE || k === "team" || PHONE_VIEWS.includes(k)).map(([k, label]) => (
-              <button key={k} className={view === k ? "on" : ""} onClick={() => nav(k)}>{label}</button>
+            {NAV_GROUPS.map((g) => ({ ...g, items: g.items.filter(([k]) => !PHONE || k === "team" || PHONE_VIEWS.includes(k)) })).filter((g) => g.items.length).map((g, gi) => (
+              <span key={g.name} className="bgroup" role="group" aria-label={g.name}>
+                {gi > 0 && <span className="bsep" aria-hidden />}
+                {g.items.map(([k, label]) => <button key={k} className={view === k || (k === "overview" && view === "workspace") ? "on" : ""} onClick={() => nav(k)}>{label}</button>)}
+              </span>
             ))}
             <span className="br">]</span>
           </nav>

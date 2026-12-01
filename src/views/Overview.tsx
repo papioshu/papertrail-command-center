@@ -2,16 +2,17 @@ import { lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type 
 import { api, PHONE, type Row } from "../api";
 import GhostButton from "../Ghost";
 import { ago, AgentChip, Barcode, brand, day, Empty, ErrBox, orderDiscoveries, ProjectActions, RadarOrderControl, sessionState, short, Spark, StatusBar, useAsync, useDragScroll, useNav, type RadarOrder } from "../ui";
+import { WORLDS, worldById, worldOf, type WorldId } from "../sphere/worldDefs";
 
 export const counts = (p: Row) => ({ done: p.done_tasks, active: p.active_tasks, pending: p.pending_tasks, blocked: p.blocked_tasks, deferred: p.deferred_tasks });
 export const sumCounts = (ps: Row[]) => ps.reduce((a: Record<string, number>, p) => { for (const [k, v] of Object.entries(counts(p))) a[k] = (a[k] || 0) + (v as number); return a; }, {});
 
 const REFRESH = ["projects-updated"];
-// The sphere is its own chunk: the dashboard paints first, the GPU scene arrives after.
-const Sphere = lazy(() => import("../sphere/Sphere"));
+// The worlds (and their sphere) are their own chunk: the dashboard paints first, the GPU scene arrives after.
+const Worlds = lazy(() => import("../sphere/Worlds"));
 
 /** Front-page radar: top matched tools / repos / releases, with the evidence for each match. */
-function Radar({ names }: { names: (id: string) => string }) {
+function Radar({ names, embedded }: { names: (id: string) => string; embedded?: boolean }) {
   const { nav } = useNav();
   const d = useAsync(() => api.discoveries(), [], ["discovery-updated"]);
   const ref = useDragScroll<HTMLDivElement>();
@@ -22,8 +23,8 @@ function Radar({ names }: { names: (id: string) => string }) {
   const set = (id: string, st: string) => api.setDiscovery(id, st).then(d.reload);
   return (
     <>
-      <div className="sect">
-        <h2>Radar · comparable tools</h2><div className="rule" />
+      <div className={embedded ? "row intel-tools" : "sect"}>
+        {!embedded && <><h2>Radar · comparable tools</h2><div className="rule" /></>}
         <span className="aside">
           {d.data?.last ? `refreshed ${ago(d.data.last)}` : "never refreshed"}
           <RadarOrderControl mode={mode} setMode={setMode} reshuffle={() => setSeed(Date.now())} />
@@ -63,7 +64,7 @@ function Radar({ names }: { names: (id: string) => string }) {
 /** Right-hand panel: the hovered or selected project, with its status and real actions. */
 function Focus({ p, spark }: { p: Row | undefined; spark: number[] }) {
   const { nav } = useNav();
-  if (!p) return <div className="empty">Hover a node to inspect a project</div>;
+  if (!p) return null;
   const b = brand(p.workspace);
   const claude = p.last_claude ? JSON.parse(p.last_claude) : null;
   const codex = p.last_codex ? JSON.parse(p.last_codex) : null;
@@ -320,102 +321,65 @@ function GhostLink() {
   return url ? <a className="btn" href={url} target="_blank" rel="noreferrer">🎙 Ask Ghost</a> : null;
 }
 
-export default function Overview() {
-  const projects = useAsync(() => api.projects(), [], REFRESH);
-  const brief = useAsync(() => api.briefing(), [], REFRESH);
-  const sparkRows = useAsync(() => api.sparks(14), [], REFRESH);
-  const deckRef = useDragScroll<HTMLDivElement>();
-  const sparks = useMemo(() => {
-    const days: string[] = [];
-    for (let i = 13; i >= 0; i--) { const d = new Date(); d.setDate(d.getDate() - i); days.push(day(d)); }
-    const m = new Map<string, number[]>();
-    for (const r of sparkRows.data ?? []) {
-      const arr = m.get(r.project_id) ?? days.map(() => 0);
-      const i = days.indexOf(r.day);
-      if (i >= 0) arr[i] += r.n;
-      m.set(r.project_id, arr);
-    }
-    return (id: string) => m.get(id) ?? days.map(() => 0);
-  }, [sparkRows.data]);
-  const [unsorted, setUnsorted] = useState(false);
-  const [focusId, setFocusId] = useState<string | null>(null);
-  const [cardWs, setCardWs] = useState<string | null>(null); // workspace card under the pointer
-  const [mapWs, setMapWs] = useState<string | null>(null); // workspace of the node under the pointer
-  const graph = useAsync(() => api.graph(), [], REFRESH);
-  const { nav } = useNav();
-  const ps = projects.data ?? [];
-  const b = brief.data;
+const WORLD_KEY = "pt-world";
+const INTEL_KEY = "pt-intel";
+const shortName = (n: string) => n.match(/\((.+)\)/)?.[1] ?? n;
 
-  const workspaces = useMemo(() => {
-    const m = new Map<string, Row[]>();
-    for (const p of ps) if (unsorted || p.workspace !== "UNSORTED") m.set(p.workspace, [...(m.get(p.workspace) ?? []), p]);
-    const last = (list: Row[]) => list.map((p) => p.last_activity ?? "").sort().pop() ?? "";
-    return [...m.entries()].sort((a, c) => last(c[1]).localeCompare(last(a[1])));
-  }, [ps, unsorted]);
-  const ws: string | null = null; // cards open the workspace page now
-  const sessions: Row[] = b?.sessions ?? [];
-  const live = sessions.filter((s) => sessionState(s.updated).cls).length;
-  const now = new Date();
-  const hour = now.getHours();
-
-  if (projects.error) return <ErrBox error={projects.error} />;
+/** The active world at a glance (owner 2026-12-01): what it holds, its team workspace, where to go next. */
+function WorldPanel({ world, projects, teamWs, onFocus }: { world: WorldId; projects: Row[]; teamWs: Row[]; onFocus: (id: string) => void }) {
+  const { nav, launch } = useNav();
+  const w = worldById(world);
+  const recent = [...projects].sort((a, c) => String(c.last_activity ?? "").localeCompare(String(a.last_activity ?? ""))).slice(0, 4);
+  const local = [...new Set(projects.map((p) => p.workspace as string))];
   return (
-    <div>
-      {!PHONE && <TeamBar />}
-      <div className="home">
-        <div className="side">
-          <div>
-            <div className="label">{now.toLocaleDateString(undefined, { weekday: "long", day: "2-digit", month: "short" })}</div>
-            <div className="display" style={{ fontSize: 26, fontWeight: 300, letterSpacing: ".2em", marginTop: 6 }}>{hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening"}</div>
-          </div>
-          <div className="board" style={{ flexDirection: "column" }}>
-            <div style={{ borderRight: 0, borderBottom: "1px solid var(--line)" }}><div className="v">{ps.length}</div><div className="k">Projects on file</div></div>
-            <div style={{ borderRight: 0, borderBottom: "1px solid var(--line)" }}><div className="v">{ps.reduce((a, p) => a + p.active_tasks, 0)}</div><div className="k">Open now</div></div>
-            <div style={{ borderRight: 0, borderBottom: "1px solid var(--line)", cursor: "pointer" }} onClick={() => nav("projects")}><div className="v" style={{ color: "var(--gold)" }}>{ps.reduce((a, p) => a + p.blocked_tasks, 0)}</div><div className="k">Blocked</div></div>
-            <div style={{ cursor: "pointer" }} onClick={() => nav("agents")}><div className="v" style={{ color: live ? "var(--violet-glow)" : undefined }}>{live}</div><div className="k">Agents active</div></div>
-          </div>
-          <div className="col" style={{ gap: 2 }}>
-            <div className="label" style={{ marginBottom: 4 }}>Signal · since last start</div>
-            {(b?.projects ?? []).slice(0, 4).map((x: Row) => (
-              <div key={x.id} className="metaline" style={{ cursor: "pointer" }} onMouseEnter={() => setFocusId(x.id)} onClick={() => nav("projects", { id: x.id })}>
-                <span className="ellipsis" style={{ maxWidth: 170 }}>{x.name.match(/\((.+)\)/)?.[1] ?? x.name}</span><b>{x.commits ? `${x.commits} commits` : `${x.logs + x.decisions} entries`}</b>
-              </div>
-            ))}
-          </div>
-          {PHONE ? <GhostLink /> : <GhostButton big />}
-          <div className="row" style={{ marginTop: "auto", gap: 10, color: "var(--dim)" }}><Barcode value={String(b?.since ?? "pt")} width={120} height={16} /><span className="label" style={{ fontSize: 8.5 }}>PT-SPHERE · BOOK OF SECRETS</span></div>
+    <section className="card world-panel" style={glowStyle(w.glow)}>
+      <div className="card-head"><span className="label" style={{ color: w.glow }}>{w.name}</span><div className="right"><Barcode value={w.id} width={54} height={14} /></div></div>
+      <div className="card-body col" style={{ gap: 12 }}>
+        <div className="dim small">{w.tagline}</div>
+        <StatusBar counts={sumCounts(projects)} legend />
+        <div className="col" style={{ gap: 2 }}>
+          <div className="label" style={{ fontSize: 8.5, marginBottom: 3 }}>Latest in this world</div>
+          {recent.map((p) => (
+            <div key={p.id} className="metaline" style={{ cursor: "pointer" }} onMouseEnter={() => onFocus(p.id)} onClick={() => nav("projects", { id: p.id })}>
+              <span className="ellipsis" style={{ maxWidth: 170 }}>{shortName(p.name)}</span><b>{ago(p.last_activity)}</b>
+            </div>
+          ))}
+          {!recent.length && <span className="dim small">Nothing here yet.</span>}
         </div>
-        <Suspense fallback={<div className="sphere" />}>
-          {ps.length > 0 && <Sphere projects={ps.filter((p) => unsorted || p.workspace !== "UNSORTED")} links={graph.data?.links ?? []} selected={focusId} highlightWorkspace={cardWs}
-            onHover={(id) => { if (id) setFocusId(id); setMapWs(id ? ps.find((p) => p.id === id)?.workspace ?? null : null); }} onOpen={(id) => nav("projects", { id })} />}
-        </Suspense>
-        <div className="side">
-          <Focus p={ps.find((p) => p.id === focusId) ?? ps[0]} spark={sparks(focusId ?? ps[0]?.id ?? "")} />
-          <div className="dim small mono" style={{ fontSize: 10, letterSpacing: ".08em" }}>Each node is a project; brightness and pulse follow its last recorded activity. Lines are explicit cross-references in Book of Secrets files. Drag to turn · wheel to zoom · click to open.</div>
+        <div className="row wrap" style={{ gap: 6 }}>
+          {teamWs.map((t) => <button key={t.id} className="btn sm primary" onClick={() => nav("team", { open: t.id })} title="Open the shared team workspace">Team · {t.name}</button>)}
+          {world !== "main" && local.map((ws) => <button key={ws} className="btn sm" onClick={() => nav("workspace", { ws })}>{ws}</button>)}
+          {recent[0] && !PHONE && <button className="btn sm" onClick={() => launch(recent[0])} title={`Start an agent on ${recent[0].name}`}>Resume {shortName(recent[0].name)}</button>}
+          {world === "main" && <button className="btn sm ghost" onClick={() => nav("projects")}>All projects</button>}
         </div>
       </div>
+    </section>
+  );
+}
 
-      {!PHONE && <div style={{ marginTop: 18 }}><Week /></div>}
-
-      <div className="sect" style={{ marginTop: 18 }}>
-        <h2>Workspaces</h2><div className="rule" />
-        <label className="aside"><input type="checkbox" checked={unsorted} onChange={(e) => setUnsorted(e.target.checked)} /> include unsorted repos</label>
+/** Briefing, agents and the tool radar share one place: one is open at a time (it remembers which). */
+function Intel({ b, brief, names }: { b: Row | undefined; brief: { error?: string }; names: (id: string) => string }) {
+  const { nav } = useNav();
+  const [tab, setTab] = useState(() => localStorage.getItem(INTEL_KEY) ?? "briefing");
+  const pick = (t: string) => { setTab(t); localStorage.setItem(INTEL_KEY, t); };
+  const sessions: Row[] = b?.sessions ?? [];
+  const tabs: [string, string][] = [["briefing", "Briefing"], ["agents", `Agents${sessions.length ? ` · ${sessions.length}` : ""}`], ...(PHONE ? [] : [["radar", "Radar"] as [string, string]])];
+  return (
+    <>
+      <div className="sect">
+        <h2>Intel</h2>
+        <div className="seg" role="tablist" aria-label="Intel">
+          {tabs.map(([k, label]) => <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} onClick={() => pick(k)}>{label.toUpperCase()}</button>)}
+        </div>
+        <div className="rule" />
+        <span className="aside">{tab === "briefing" ? "Since your last start" : tab === "agents" ? "Claude + Codex sessions" : "Comparable tools"}</span>
       </div>
-      <div className="deck" ref={deckRef} style={{ cursor: "grab" }}>
-        {workspaces.map(([w, list]) => <AccessCard key={w} ws={w} projects={list} on={w === ws} lit={w === mapWs || w === cardWs} onClick={() => nav("workspace", { ws: w })} onHover={setCardWs} />)}
-        {!workspaces.length && !projects.loading && <Empty>No projects yet. Set the vault and project roots in Settings.</Empty>}
-      </div>
-
-      {!PHONE && <Radar names={(id) => { const n = ps.find((p) => p.id === id)?.name ?? id; return n.match(/\((.+)\)/)?.[1] ?? n; }} />}
-
-
-      <div className="sect"><h2>Briefing</h2><div className="rule" /><span className="aside">Since your last start</span></div>
-      <div className="split">
-        {b ? <DailyPass b={b} /> : brief.error ? <ErrBox error={brief.error} /> : <div className="skeleton" />}
+      {tab === "briefing" && (b ? <DailyPass b={b} /> : brief.error ? <ErrBox error={brief.error} /> : <div className="skeleton" />)}
+      {tab === "agents" && (
         <section className="card">
           <div className="card-head"><span className="label">Agent radar</span><div className="right"><button className="btn sm" onClick={() => nav("agents")}>All sessions</button></div></div>
           <div className="card-body list" style={{ paddingTop: 4, paddingBottom: 4 }}>
-            {sessions.slice(0, 6).map((s, i) => {
+            {sessions.slice(0, 8).map((s, i) => {
               const st = sessionState(s.updated);
               return (
                 <div key={i} className="li click" onClick={() => s.project_id && nav("projects", { id: s.project_id })}>
@@ -434,7 +398,110 @@ export default function Overview() {
             {b && !sessions.length && <Empty>No agent sessions since then</Empty>}
           </div>
         </section>
+      )}
+      {tab === "radar" && !PHONE && <Radar names={names} embedded />}
+    </>
+  );
+}
+
+export default function Overview() {
+  const projects = useAsync(() => api.projects(), [], REFRESH);
+  const brief = useAsync(() => api.briefing(), [], REFRESH);
+  const sparkRows = useAsync(() => api.sparks(14), [], REFRESH);
+  const hub = useAsync(() => (PHONE ? Promise.resolve(null) : api.hubStatus().catch(() => null)), [], ["hub-changed"]);
+  const deckRef = useDragScroll<HTMLDivElement>();
+  const sparks = useMemo(() => {
+    const days: string[] = [];
+    for (let i = 13; i >= 0; i--) { const d = new Date(); d.setDate(d.getDate() - i); days.push(day(d)); }
+    const m = new Map<string, number[]>();
+    for (const r of sparkRows.data ?? []) {
+      const arr = m.get(r.project_id) ?? days.map(() => 0);
+      const i = days.indexOf(r.day);
+      if (i >= 0) arr[i] += r.n;
+      m.set(r.project_id, arr);
+    }
+    return (id: string) => m.get(id) ?? days.map(() => 0);
+  }, [sparkRows.data]);
+  const [unsorted, setUnsorted] = useState(false);
+  const [world, setWorldState] = useState<WorldId>(() => worldById(localStorage.getItem(WORLD_KEY)).id);
+  const [focusId, setFocusId] = useState<string | null>(null);
+  const setWorld = (w: WorldId) => { setWorldState(w); setFocusId(null); localStorage.setItem(WORLD_KEY, w); };
+  const [cardWs, setCardWs] = useState<string | null>(null); // workspace card under the pointer
+  const [mapWs, setMapWs] = useState<string | null>(null); // workspace of the node under the pointer
+  const graph = useAsync(() => api.graph(), [], REFRESH);
+  const { nav } = useNav();
+  const all: Row[] = (projects.data ?? []).filter((p: Row) => unsorted || p.workspace !== "UNSORTED");
+  const ps = useMemo(() => all.filter((p) => worldOf(p.workspace) === world), [all, world]); // eslint-disable-line react-hooks/exhaustive-deps
+  const counts = useMemo(() => Object.fromEntries(WORLDS.map((w) => [w.id, all.filter((p) => worldOf(p.workspace) === w.id).length])) as Record<WorldId, number>, [all]); // eslint-disable-line react-hooks/exhaustive-deps
+  const teamWs: Row[] = ((hub.data?.workspaces ?? []) as Row[]).filter((t) => worldOf(String(t.name ?? "")) === world);
+  const b = brief.data;
+  const w = worldById(world);
+  const inWorld = new Set(ps.map((p) => p.id));
+
+  const workspaces = useMemo(() => {
+    const m = new Map<string, Row[]>();
+    for (const p of ps) m.set(p.workspace, [...(m.get(p.workspace) ?? []), p]);
+    const last = (list: Row[]) => list.map((p) => p.last_activity ?? "").sort().pop() ?? "";
+    return [...m.entries()].sort((a, c) => last(c[1]).localeCompare(last(a[1])));
+  }, [ps]);
+  const sessions: Row[] = b?.sessions ?? [];
+  const live = sessions.filter((s) => sessionState(s.updated).cls).length;
+  const now = new Date();
+  const hour = now.getHours();
+  const focused = ps.find((p) => p.id === focusId);
+  const names = (id: string) => shortName(all.find((p) => p.id === id)?.name ?? id);
+
+  if (projects.error) return <ErrBox error={projects.error} />;
+  return (
+    <div>
+      {!PHONE && <TeamBar />}
+      <div className="home">
+        <div className="side">
+          <div>
+            <div className="label">{now.toLocaleDateString(undefined, { weekday: "long", day: "2-digit", month: "short" })}</div>
+            <div className="display" style={{ fontSize: 26, fontWeight: 300, letterSpacing: ".2em", marginTop: 6 }}>{hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening"}</div>
+          </div>
+          <div className="board" style={{ flexDirection: "column", ...glowStyle(w.glow) }}>
+            <div style={{ borderRight: 0, borderBottom: "1px solid var(--line)" }}><div className="v">{ps.length}</div><div className="k">Projects in {w.name}</div></div>
+            <div style={{ borderRight: 0, borderBottom: "1px solid var(--line)" }}><div className="v">{ps.reduce((a, p) => a + p.active_tasks, 0)}</div><div className="k">Open now</div></div>
+            <div style={{ borderRight: 0, borderBottom: "1px solid var(--line)", cursor: "pointer" }} onClick={() => nav("projects")}><div className="v" style={{ color: "var(--gold)" }}>{ps.reduce((a, p) => a + p.blocked_tasks, 0)}</div><div className="k">Blocked</div></div>
+            <div style={{ cursor: "pointer" }} onClick={() => nav("agents")} title="All worlds"><div className="v" style={{ color: live ? "var(--violet-glow)" : undefined }}>{live}</div><div className="k">Agents active</div></div>
+          </div>
+          <div className="col" style={{ gap: 2 }}>
+            <div className="label" style={{ marginBottom: 4 }}>Signal · since last start</div>
+            {(b?.projects ?? []).filter((x: Row) => inWorld.has(x.id)).slice(0, 4).map((x: Row) => (
+              <div key={x.id} className="metaline" style={{ cursor: "pointer" }} onMouseEnter={() => setFocusId(x.id)} onClick={() => nav("projects", { id: x.id })}>
+                <span className="ellipsis" style={{ maxWidth: 170 }}>{shortName(x.name)}</span><b>{x.commits ? `${x.commits} commits` : `${x.logs + x.decisions} entries`}</b>
+              </div>
+            ))}
+            {b && !(b.projects ?? []).some((x: Row) => inWorld.has(x.id)) && <span className="dim small">Quiet in {w.name} since then.</span>}
+          </div>
+          {PHONE ? <GhostLink /> : <GhostButton big />}
+          <div className="row" style={{ marginTop: "auto", gap: 10, color: "var(--dim)" }}><Barcode value={String(b?.since ?? "pt")} width={120} height={16} /><span className="label" style={{ fontSize: 8.5 }}>PT-WORLDS · {w.name}</span></div>
+        </div>
+        <Suspense fallback={<div className="sphere" />}>
+          {all.length > 0 && <Worlds world={world} setWorld={setWorld} projects={ps} counts={counts} links={graph.data?.links ?? []} selected={focusId} highlightWorkspace={cardWs}
+            onHover={(id) => { if (id) setFocusId(id); setMapWs(id ? ps.find((p) => p.id === id)?.workspace ?? null : null); }} onOpen={(id) => nav("projects", { id })} />}
+        </Suspense>
+        <div className="side">
+          <WorldPanel world={world} projects={ps} teamWs={teamWs} onFocus={setFocusId} />
+          {focused && <Focus p={focused} spark={sparks(focused.id)} />}
+          <div className="dim small mono" style={{ fontSize: 10, letterSpacing: ".08em" }}>{focused ? "Click a node to open it." : "Hover a node for details."} Drag to turn · wheel to zoom · click another world to fly there.</div>
+        </div>
       </div>
+
+      {!PHONE && <div style={{ marginTop: 18 }}><Week /></div>}
+
+      <div className="sect" style={{ marginTop: 18 }}>
+        <h2>Workspaces · {w.name}</h2><div className="rule" />
+        <label className="aside"><input type="checkbox" checked={unsorted} onChange={(e) => setUnsorted(e.target.checked)} /> include unsorted repos</label>
+      </div>
+      <div className="deck" ref={deckRef} style={{ cursor: "grab" }}>
+        {workspaces.map(([ws, list]) => <AccessCard key={ws} ws={ws} projects={list} on={false} lit={ws === mapWs || ws === cardWs} onClick={() => nav("workspace", { ws })} onHover={setCardWs} />)}
+        {!workspaces.length && !projects.loading && <Empty>{all.length ? `No workspaces in ${w.name}.` : "No projects yet. Set the vault and project roots in Settings."}</Empty>}
+      </div>
+
+      <Intel b={b} brief={brief} names={names} />
     </div>
   );
 }

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { on, type Row } from "../api";
 import { brand, parentOf } from "../ui";
 import { faceAngles, layoutNodes, liveEngines, qualityTier, SphereEngine, type SphereLink, type SphereNode } from "./engine";
+import { WORLDS, type WorldStyle } from "./worldDefs";
 
 /* Interactive Book of Secrets sphere. Modes:
    - "gpu": animated WebGL2 (30 fps cap, 12 fps when idle, paused when hidden/unfocused/off-screen)
@@ -16,8 +17,9 @@ const hex = (h: string): [number, number, number] => {
 };
 const daysSince = (ts?: string | null) => (ts ? Math.max(0, (Date.now() - Date.parse(ts.length === 10 ? ts + "T12:00:00" : ts)) / 864e5) : 999);
 
-export default function Sphere({ projects, links, selected, highlightWorkspace, onHover, onOpen }: {
+export default function Sphere({ projects, links, selected, highlightWorkspace, onHover, onOpen, look = WORLDS[0].style, onReady }: {
   projects: Row[]; links: Row[]; selected: string | null; highlightWorkspace?: string | null; onHover: (id: string | null) => void; onOpen: (id: string) => void;
+  look?: WorldStyle; onReady?: () => void;
 }) {
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const wrap = useRef<HTMLDivElement>(null);
@@ -32,9 +34,10 @@ export default function Sphere({ projects, links, selected, highlightWorkspace, 
   const parents = useMemo(() => parentOf(projects), [sig]);
   const nodes: SphereNode[] = useMemo(() => projects.map((p) => {
     const g = hex(brand(p.workspace).glow);
-    // brand identity, pulled toward the sphere's lavender so the palette stays coherent
-    return { id: p.id, workspace: p.workspace, color: [g[0] * 0.6 + 0.3, g[1] * 0.6 + 0.26, g[2] * 0.6 + 0.4], activityDays: daysSince(p.last_activity), weight: p.active_tasks || 0, parent: parents.get(p.id) };
-  }), [sig]);
+    // brand identity, pulled toward the world's tint so the palette stays coherent
+    const t = look.tint;
+    return { id: p.id, workspace: p.workspace, color: [g[0] * 0.6 + t[0] * 0.6, g[1] * 0.6 + t[1] * 0.6, g[2] * 0.6 + t[2] * 0.6], activityDays: daysSince(p.last_activity), weight: p.active_tasks || 0, parent: parents.get(p.id) };
+  }), [sig, look]);
   const sLinks: SphereLink[] = useMemo(() => {
     const ids = new Set(projects.map((p) => p.id));
     const seen = new Set<string>();
@@ -59,7 +62,7 @@ export default function Sphere({ projects, links, selected, highlightWorkspace, 
     const handle = idle(() => {
       if (disposed || !canvas.current) return;
       try {
-        const e = new SphereEngine(canvas.current, nodes, sLinks, qualityTier());
+        const e = new SphereEngine(canvas.current, nodes, sLinks, qualityTier(), look);
         const renderer = e.rendererInfo();
         const software = /swiftshader|basic render|llvmpipe|software/i.test(renderer);
         e.reduced = reduced || software;
@@ -72,9 +75,11 @@ export default function Sphere({ projects, links, selected, highlightWorkspace, 
         (window as any).__sphereStats = () => ({ mode: m, renderer, particles: e.particleCount, fps: e.fps, running: e.running, engines: liveEngines() });
         e.draw();
         if (m === "gpu" && document.visibilityState === "visible" && document.hasFocus()) e.start();
+        onReady?.();
       } catch (err) {
         console.warn("sphere: falling back to SVG", err);
         setMode("svg");
+        onReady?.();
       }
     });
     return () => {
@@ -85,7 +90,7 @@ export default function Sphere({ projects, links, selected, highlightWorkspace, 
       el.remove(); // a disposed (context-lost) canvas can never get WebGL again: each build owns a fresh one
       canvas.current = null;
     };
-  }, [nodes, sLinks]);
+  }, [nodes, sLinks]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Pause when hidden, unfocused or scrolled out of view; idle → 12 fps; activity → 30 fps.
   useEffect(() => {
@@ -255,7 +260,7 @@ export default function Sphere({ projects, links, selected, highlightWorkspace, 
   }, [labels, hover, selected, highlightWorkspace, byId, parents]);
   const kidCount = useMemo(() => { const m = new Map<string, number>(); for (const v of parents.values()) m.set(v, (m.get(v) ?? 0) + 1); return m; }, [parents]);
 
-  if (mode === "svg") return <SvgFallback projects={projects} links={sLinks} selected={selected} onHover={onHover} onOpen={onOpen} />;
+  if (mode === "svg") return <SvgFallback projects={projects} links={sLinks} selected={selected} onHover={onHover} onOpen={onOpen} rim={look.atmo} />;
   return (
     <div ref={wrap} className="sphere" onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerLeave={() => setHoverId(null)}
       style={{ cursor: hover ? "pointer" : "grab" }}>
@@ -275,7 +280,8 @@ export default function Sphere({ projects, links, selected, highlightWorkspace, 
 }
 
 /** No-WebGL fallback: identical layout, orthographic, interactive. */
-function SvgFallback({ projects, links, selected, onHover, onOpen }: { projects: Row[]; links: SphereLink[]; selected: string | null; onHover: (id: string | null) => void; onOpen: (id: string) => void }) {
+function SvgFallback({ projects, links, selected, onHover, onOpen, rim }: { projects: Row[]; links: SphereLink[]; selected: string | null; onHover: (id: string | null) => void; onOpen: (id: string) => void; rim: [number, number, number] }) {
+  const rgb = `rgb(${rim.map((v) => Math.round(Math.min(1, v) * 255)).join(",")})`;
   const nodes: SphereNode[] = projects.map((p) => ({ id: p.id, workspace: p.workspace, color: [0.7, 0.6, 1], activityDays: daysSince(p.last_activity), weight: p.active_tasks || 0 }));
   const dirs = layoutNodes(nodes);
   const yaw = 0.6, tilt = 0.32;
@@ -287,8 +293,8 @@ function SvgFallback({ projects, links, selected, onHover, onOpen }: { projects:
   return (
     <div className="sphere">
       <svg viewBox="0 0 400 400" style={{ width: "100%", height: "100%" }}>
-        <defs><radialGradient id="sg"><stop offset="60%" stopColor="#1b2a8a" stopOpacity="0.15" /><stop offset="100%" stopColor="#4d6bff" stopOpacity="0.5" /></radialGradient></defs>
-        <circle cx={200} cy={200} r={170} fill="url(#sg)" stroke="#5b7bff" strokeOpacity={0.5} />
+        <defs><radialGradient id="sg"><stop offset="60%" stopColor="#1b2a8a" stopOpacity="0.15" /><stop offset="100%" stopColor={rgb} stopOpacity="0.5" /></radialGradient></defs>
+        <circle cx={200} cy={200} r={170} fill="url(#sg)" stroke={rgb} strokeOpacity={0.5} />
         {links.map((l, i) => { const a = dirs.get(l.a), b = dirs.get(l.b); if (!a || !b) return null; const p = proj(a), q = proj(b); return <line key={i} x1={p.x} y1={p.y} x2={q.x} y2={q.y} stroke="#b8a4e3" strokeOpacity={0.25} />; })}
         {projects.map((p) => { const d = dirs.get(p.id)!; const s = proj(d); const front = s.z > -0.2; return (
           <g key={p.id} opacity={front ? 1 : 0.3} style={{ cursor: "pointer" }} onMouseEnter={() => onHover(p.id)} onMouseLeave={() => onHover(null)} onClick={() => onOpen(p.id)}>

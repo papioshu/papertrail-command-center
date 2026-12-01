@@ -545,3 +545,76 @@ body.phone .desk-only { display: none !important; }
 .road-task.doing { border-left-color: var(--violet); }
 .road-task.blocked { border-left-color: var(--signal, #ff5a5a); }
 .road-task.done { opacity: 0.6; border-left-color: var(--lime); }
+
+/* ---------- Home: three orbiting worlds (owner 2026-12-01) ---------- */
+.worlds { --rx: 41cqw; --ry: 30cqh; --ms: 74px; position: relative; height: 100%; min-height: 420px; container-type: size; isolation: isolate; }
+.world-core { position: absolute; inset: 0; z-index: 3; transition: opacity 0.32s ease, transform 0.45s cubic-bezier(0.4, 0, 0.6, 1), filter 0.32s ease; }
+.world-core > .sphere { height: 100%; }
+.world-core.out { opacity: 0; transform: scale(0.82); filter: blur(5px); }
+.world-core.enter { animation: world-in 0.75s cubic-bezier(0.16, 0.8, 0.24, 1); }
+@keyframes world-in { from { opacity: 0; transform: scale(1.12); filter: blur(6px); } to { opacity: 1; transform: none; filter: none; } }
+.world-empty { position: absolute; inset: 0; display: grid; place-items: center; }
+/* faint orbit line the small worlds travel on */
+.orbit-path { position: absolute; left: 50%; top: 50%; width: calc(var(--rx) * 2); height: calc(var(--ry) * 2); translate: -50% -50%; border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--wglow) 22%, transparent); mask: linear-gradient(180deg, transparent 0%, #000 45%, #000 100%); pointer-events: none; z-index: 1; }
+
+/* A small world: x and y each swing as a sine (ease-in-out, alternating), a quarter turn apart = an ellipse; depth
+   (size, brightness, in front of / behind the focused world) follows y. 80 s per orbit. */
+.moon { all: unset; cursor: pointer; position: absolute; left: 50%; top: 50%; width: 0; height: 0; z-index: 2;
+  --ease: cubic-bezier(0.37, 0, 0.63, 1);
+  animation: orbit-x 40s var(--ease) infinite alternate, orbit-depth 40s var(--ease) infinite alternate; }
+.moon .moon-y { display: flex; flex-direction: column; align-items: center; gap: 6px; translate: -50% -50%; width: max-content;
+  animation: orbit-y 40s var(--ease) infinite alternate; }
+.moon.a { animation-delay: 0s, -20s; } .moon.a .moon-y { animation-delay: -20s; }
+.moon.b { animation-delay: -40s, -60s; } .moon.b .moon-y { animation-delay: -60s; }
+@keyframes orbit-x { from { translate: calc(var(--rx) * -1) 0; } to { translate: var(--rx) 0; } }
+@keyframes orbit-y { from { translate: -50% calc(-50% - var(--ry)); } to { translate: -50% calc(-50% + var(--ry)); } }
+@keyframes orbit-depth { from { scale: 0.6; z-index: 1; opacity: 0.55; } to { scale: 1.05; z-index: 6; opacity: 1; } }
+/* resting on a world (or reduced motion): the orbit holds still */
+.worlds:has(.moon:hover, .moon:focus-visible) .moon, .worlds:has(.moon:hover, .moon:focus-visible) .moon-y { animation-play-state: paused; }
+.moon-globe { position: relative; display: block; width: var(--ms); height: var(--ms); border-radius: 50%; overflow: hidden;
+  background: radial-gradient(circle at 34% 30%, color-mix(in srgb, var(--mc) 55%, #fff) 0%, var(--mc) 16%, color-mix(in srgb, var(--mc) 30%, #05030c) 52%, #04030a 78%);
+  box-shadow: 0 0 22px color-mix(in srgb, var(--mc) 40%, transparent), 0 0 64px color-mix(in srgb, var(--mc) 16%, transparent);
+  transition: box-shadow 0.25s ease, transform 0.45s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.4s ease; }
+/* surface dust drifting round the small world (a transform, so the compositor moves it) */
+.moon-globe::before { content: ""; position: absolute; inset: 0 -100% 0 0; opacity: 0.55;
+  background-image: radial-gradient(circle, color-mix(in srgb, var(--mc) 60%, #fff) 0.7px, transparent 1.3px); background-size: 6px 6px;
+  animation: moon-turn 24s linear infinite; }
+.moon-globe::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: radial-gradient(circle at 68% 72%, transparent 30%, rgba(3, 2, 8, 0.85) 75%); }
+@keyframes moon-turn { to { transform: translateX(-50%); } }
+.moon-ring { position: absolute; left: -30%; top: 40%; width: 160%; height: 26%; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--mc) 70%, transparent); rotate: -16deg; z-index: 1; display: none; }
+.moon[data-w="bombsquad"] .moon-ring { display: block; }
+.moon[data-w="flywing"] .moon-ring { display: block; top: 22%; height: 54%; border: 0; border-top: 1.5px solid color-mix(in srgb, var(--mc) 75%, transparent); rotate: -8deg; }
+.moon-label { font-family: var(--font-mono); font-size: 9.5px; letter-spacing: 0.26em; color: var(--muted); text-align: center; display: flex; flex-direction: column; gap: 2px; text-shadow: 0 0 8px #000; }
+.moon-label small { font-size: 8.5px; letter-spacing: 0.14em; color: var(--dim); }
+.moon:hover .moon-globe, .moon:focus-visible .moon-globe { box-shadow: 0 0 30px color-mix(in srgb, var(--mc) 70%, transparent), 0 0 90px color-mix(in srgb, var(--mc) 30%, transparent); }
+.moon:hover .moon-label, .moon:focus-visible .moon-label { color: var(--fg); }
+.moon:focus-visible .moon-globe { outline: 1px solid var(--mc); outline-offset: 4px; }
+.moon.launch .moon-globe { transform: scale(2.6); opacity: 0; }
+.moon.launch .moon-label { opacity: 0; transition: opacity 0.2s; }
+.world-tag { position: absolute; left: 4px; top: 2px; z-index: 7; display: flex; align-items: baseline; gap: 10px; font-family: var(--font-mono); }
+.world-tag b { font-weight: 400; font-size: 12px; letter-spacing: 0.34em; color: var(--wglow); text-shadow: 0 0 14px color-mix(in srgb, var(--wglow) 50%, transparent); }
+.world-dots { display: inline-flex; gap: 6px; align-self: center; }
+.world-dots button { all: unset; cursor: pointer; width: 7px; height: 7px; border-radius: 50%; border: 1px solid var(--mc); opacity: 0.6; }
+.world-dots button.on { background: var(--mc); opacity: 1; box-shadow: 0 0 8px var(--mc); }
+.world-dots button:focus-visible { outline: 1px solid var(--fg); outline-offset: 2px; }
+.worlds .slabel.hot .n { border-left-color: var(--wglow); }
+@media (prefers-reduced-motion: reduce) {
+  /* the global rule stops every animation; park the small worlds at the lower left and right instead */
+  .moon.a { translate: calc(var(--rx) * -0.95) 0; } .moon.b { translate: calc(var(--rx) * 0.95) 0; }
+  .moon .moon-y { translate: -50% calc(-50% + var(--ry) * 0.7); }
+}
+@media (max-width: 900px) { .worlds { --ms: 50px; --rx: 40cqw; --ry: 34cqh; } }
+@media (max-width: 600px) { .worlds { height: 316px; min-height: 0; --ms: 40px; --ry: 38cqh; } .moon-label small { display: none; } }
+@media (min-width: 601px) and (max-width: 900px) { .worlds { height: 400px; min-height: 0; } }
+.intel-tools { justify-content: flex-end; margin: -6px 0 10px; }
+.world-panel .card-body { padding-top: 10px; }
+.home .board .k { transition: color 0.3s ease; }
+/* bottom nav groups + system menu (declutter pass 2026-12-01) */
+.bgroup { display: inline-flex; align-items: center; gap: 2px; }
+.bsep { width: 1px; height: 12px; background: var(--line-2); margin: 0 8px; opacity: 0.7; }
+.sysbtn { all: unset; cursor: pointer; display: block; }
+.sysbtn:hover .v, .sysbtn:focus-visible .v { color: var(--violet-glow); }
+.sysbtn:focus-visible { outline: 1px solid var(--violet); outline-offset: 4px; }
+.sysmenu { position: absolute; top: 44px; right: 0; width: 230px; z-index: 40; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+@media (max-width: 900px) { .bsep { margin: 0 4px; } .bgroup { flex: 0 0 auto; } }

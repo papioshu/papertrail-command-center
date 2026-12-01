@@ -1059,10 +1059,11 @@ function WorkspacePage({ w, me, onBack, onErr }: { w: Row; me: string; onBack: (
 /* ---------- TEAM ---------- */
 
 export default function Team() {
+  const { params } = useNav();
   const status = useAsync(() => api.hubStatus(), [], ["hub-changed"]);
   const host = useAsync(() => api.hubHostStatus(), []);
   const [tsBusy, setTsBusy] = useState(false);
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(() => (typeof params.open === "string" ? params.open : null)); // home's world panel opens a team workspace
   const [err, setErr] = useState<string | null>(null);
   const [leaving, setLeaving] = useState(false);
   const [guide, setGuide] = useState<boolean | null>(null);
