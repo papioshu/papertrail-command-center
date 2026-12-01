@@ -66,6 +66,11 @@ export const api = {
     return op(ws, "create", "media", project, { sha256: up.sha256, name, caption: caption.slice(0, 1000), folder, ...(board ? { board } : {}) });
   },
   hubMe: () => http("GET", "/v1/me"),
+  // The Book of Secrets lives on Paper's PC: not reachable from the iPhone/iPad board.
+  vaultNotes: (_q: string): Promise<Row[]> => Promise.reject(new Error("The Book of Secrets opens on the PC app.")),
+  vaultNoteOpen: (_path: string): Promise<void> => Promise.reject(new Error("Book of Secrets notes open on the PC app.")),
+  vaultBoardTargets: (): Promise<Row[]> => Promise.reject(new Error("The Book of Secrets opens on the PC app.")),
+  vaultBoardSave: (..._a: string[]): Promise<string[]> => Promise.reject(new Error("The Book of Secrets opens on the PC app.")),
   hubMembers: async (ws: string) => (await http("GET", `/v1/workspaces/${ws}/members`)).members as Row[],
   hubPresence: (ws: string, board: string, body: Row) => http("POST", `/v1/workspaces/${ws}/boards/${board}/presence`, JSON.stringify(body)),
   // While a board is open: pull every 1.5 s and tell the canvas when something arrived.

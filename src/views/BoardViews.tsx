@@ -233,3 +233,19 @@ export function Roadmap({ x, ws, project, b, canDraw, fail, reload }: Props) {
     </div>
   );
 }
+
+// Book of Secrets (B6, D063): a board item links a vault note as `ptcc-note:<path in the vault>`.
+export const NOTE_LINK = "ptcc-note:";
+export const notePath = (link?: string | null) => (link?.startsWith(NOTE_LINK) ? decodeURIComponent(link.slice(NOTE_LINK.length)) : "");
+type NoteEl = { type: string; isDeleted?: boolean; x: number; y: number; text?: string; link?: string | null };
+/** The Markdown note saved beside the board's PNG in the vault: its words, linked notes and open comments. */
+export function vaultNote(title: string, project: string, when: string, png: string, els: NoteEl[], comments: { who: string; text: string }[]): string {
+  const live = els.filter((e) => !e.isDeleted).sort((a, c) => a.y - c.y || a.x - c.x);
+  const words = live.filter((e) => e.type === "text" && e.text?.trim()).map((e) => e.text!.trim().split(/\s*\n\s*/).join(" / ")).slice(0, 300);
+  const links = [...new Set(live.map((e) => notePath(e.link)).filter(Boolean))].map((p) => `- [[${p.replace(/\.md$/i, "")}|${p.split("/").pop()!.replace(/\.md$/i, "")}]]`);
+  const out = [`# ${title}`, "", `Board in ${project}, saved ${when} from Command Center (BOARDS).`, "", `![[${png}]]`];
+  if (words.length) out.push("", "## On the board", ...words.map((w) => `- ${w}`));
+  if (links.length) out.push("", "## Linked notes", ...links);
+  if (comments.length) out.push("", "## Open comments", ...comments.map((c) => `- **${c.who}:** ${c.text.split(/\s*\n\s*/).join(" / ")}`));
+  return out.join("\n") + "\n";
+}

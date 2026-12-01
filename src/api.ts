@@ -119,6 +119,11 @@ export const api = {
   cliInfo: () => call<Row>("get_cli_info"),
   openPath: (path: string) => call<void>("open_path", { path }),
   openUrl: (url: string) => call<void>("open_url", { url }),
+  // Boards B6 (D063): Book of Secrets notes on boards; PC only.
+  vaultNotes: (q: string) => call<Row[]>("vault_notes", { q }),
+  vaultNoteOpen: (path: string) => call<void>("vault_note_open", { path }),
+  vaultBoardTargets: () => call<Row[]>("vault_board_targets"),
+  vaultBoardSave: (project: string, title: string, stamp: string, png: string, md: string, dry = false) => call<string[]>("vault_board_save", { project, title, stamp, png, md, dry }),
   settings: () => call<Row>("get_settings"),
   saveSettings: (patch: Row) => call<Row>("save_settings", { patch }),
   setProjectMeta: (id: string, hidden?: boolean, workspace?: string) =>

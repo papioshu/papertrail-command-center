@@ -17,6 +17,7 @@ pub mod standby;
 mod team_files;
 mod team;
 mod util;
+mod vault_board;
 
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -220,6 +221,10 @@ pub fn run() {
             commands::launch_agent,
             commands::get_cli_info,
             commands::open_path,
+            vault_board::vault_notes,
+            vault_board::vault_note_open,
+            vault_board::vault_board_targets,
+            vault_board::vault_board_save,
             commands::open_url,
             commands::get_settings,
             commands::save_settings,

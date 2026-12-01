@@ -14,7 +14,7 @@ import {
 import type { BinaryFileData, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import "@excalidraw/excalidraw/index.css";
 import { api, on, type Row } from "../api";
-import { Roadmap, Storyboard } from "./BoardViews";
+import { NOTE_LINK, notePath, patchEls, Roadmap, Storyboard, vaultNote } from "./BoardViews";
 
 /** One board's canvas (D044), loaded only when a board is opened. Every Excalidraw element is its own hub record
  *  (kind board_el, last writer wins), so edits merge per element and reach the other members live: while a board is
@@ -306,6 +306,12 @@ export default function BoardCanvas({ ws, board, b, me, canDraw, onBack, onErr, 
   };
   // A doc's link saves the file (its media record) through the browser's download.
   const openDoc = useCallback(async (el: { link?: string | null }, ev: CustomEvent<{ nativeEvent: MouseEvent | React.PointerEvent<HTMLCanvasElement> }>) => {
+    const np = notePath(el.link);
+    if (np) {
+      ev.preventDefault();
+      api.vaultNoteOpen(np).then(() => setStatus(`Opened ${np.split("/").pop()}`), (e) => setStatus(String(e)));
+      return;
+    }
     if (!el.link?.startsWith(DOC_LINK)) return;
     ev.preventDefault();
     const id = el.link.slice(DOC_LINK.length);
@@ -371,6 +377,59 @@ export default function BoardCanvas({ ws, board, b, me, canDraw, onBack, onErr, 
     setStatus(`${name} saved to MEDIA › Boards`);
     reload();
   };
+  // Book of Secrets (B6, D063), on a PC with the vault: link a note to the selected items, or save the board into a
+  // project's vault folder (PNG + Markdown note) after a preview of the exact files and text. Nothing is replaced.
+  const [targets, setTargets] = useState<Row[] | null>(null); // projects with a vault folder; null = no vault here
+  useEffect(() => { api.vaultBoardTargets().then(setTargets, () => setTargets(null)); }, []);
+  const [vaultOpen, setVaultOpen] = useState<"" | "link" | "save">("");
+  const [noteQ, setNoteQ] = useState("");
+  const [found, setFound] = useState<Row[]>([]);
+  useEffect(() => {
+    if (vaultOpen !== "link") return;
+    const t = window.setTimeout(() => api.vaultNotes(noteQ).then(setFound, (e) => setStatus(String(e))), 200);
+    return () => window.clearTimeout(t);
+  }, [vaultOpen, noteQ]);
+  const selected = () => new Set(xapi ? Object.keys(xapi.getAppState().selectedElementIds ?? {}) : []);
+  const linkNote = (path: string | null) => {
+    const ids = selected();
+    if (!xapi || !ids.size) { setStatus("Select something on the board first."); return; }
+    patchEls(xapi, ids, () => ({ link: path ? NOTE_LINK + encodeURIComponent(path) : null }) as never);
+    setStatus(path ? `Linked ${path.split("/").pop()} — click its link ↗ to open` : "Note link removed");
+    setVaultOpen("");
+  };
+  const [bos, setBos] = useState<{ target: string; stamp: string; png: string; md: string; paths: string[] } | null>(null);
+  const prepVault = async (target: string) => {
+    if (!xapi || !target) return;
+    try {
+      setStatus("Preparing preview…");
+      const when = stamp();
+      const paths = await api.vaultBoardSave(target, title, when, "", "", true);
+      const elements = xapi.getSceneElements();
+      const blob = await exportToBlob({ elements, appState: { ...xapi.getAppState(), exportBackground: true, exportWithDarkMode: true }, files: xapi.getFiles(), mimeType: "image/png", exportPadding: 32 });
+      const projName = String((b.projects ?? []).find((p: Row) => p.id === project)?.name ?? "this workspace");
+      const md = vaultNote(title, projName, new Date().toISOString().slice(0, 16).replace("T", " "), paths[0].split(/[\\/]/).pop()!, elements as never,
+        pins.filter((p) => !p.fields?.done).map((p) => ({ who: nameOf(p.created_by), text: String(p.fields?.text ?? "") })));
+      setBos({ target, stamp: when, png: await dataUrl(blob), md, paths });
+      setStatus("");
+    } catch (e) { setBos(null); setStatus(String(e)); }
+  };
+  const openSave = () => {
+    if (vaultOpen === "save") { setVaultOpen(""); return; }
+    setVaultOpen("save");
+    const linked = b.links?.[project];
+    const projName = String((b.projects ?? []).find((p: Row) => p.id === project)?.name ?? "").toLowerCase();
+    const pick = targets?.find((t) => t.id === linked) ?? targets?.find((t) => String(t.name).toLowerCase() === projName) ?? targets?.[0];
+    if (pick) prepVault(String(pick.id)); else setBos(null);
+  };
+  const writeVault = async () => {
+    if (!bos) return;
+    try {
+      const out = await api.vaultBoardSave(bos.target, title, bos.stamp, bos.png, bos.md);
+      setStatus(`Saved to the Book of Secrets: ${out[1].split(/[\\/]/).slice(-3).join(" › ")}`);
+      setVaultOpen(""); setBos(null);
+    } catch (e) { setStatus(String(e)); }
+  };
+
   const sideProps = (x: ExcalidrawImperativeAPI) => ({ x, ws, project, title, b, canDraw, fail, reload, save: saveFile });
 
   return (
@@ -390,8 +449,52 @@ export default function BoardCanvas({ ws, board, b, me, canDraw, onBack, onErr, 
         {canDraw && <label className="btn sm" style={{ cursor: "pointer" }} title="PDF, Word, text or Markdown; or drop them on the board">+ Doc<input type="file" multiple accept=".pdf,.doc,.docx,.odt,.rtf,.pages,.md,.markdown,.txt" hidden onChange={(e) => { addDocs([...(e.target.files ?? [])]); e.target.value = ""; }} /></label>}
         {canDraw && <label className="btn sm" style={{ cursor: "pointer" }}>Import<input type="file" accept=".excalidraw,application/json" hidden onChange={(e) => { importBoard(e.target.files?.[0]); e.target.value = ""; }} /></label>}
         {canDraw && <button className="btn sm" onClick={() => setVersionsOpen(!versionsOpen)} aria-expanded={versionsOpen}>Versions{versions.length ? ` (${versions.length})` : ""}</button>}
+        {targets && canDraw && <button className={`btn sm ${vaultOpen === "link" ? "primary" : ""}`} aria-expanded={vaultOpen === "link"} onClick={() => setVaultOpen(vaultOpen === "link" ? "" : "link")} title="Link a Book of Secrets note to the selected items">📓 Link note</button>}
+        {targets && <button className={`btn sm ${vaultOpen === "save" ? "primary" : ""}`} aria-expanded={vaultOpen === "save"} onClick={openSave} title="Save this board (picture + note) into a project's Book of Secrets folder; you see the files first">📓 Save to vault</button>}
         {canDraw && <button className="btn sm primary" onClick={() => save()}>Save to workspace</button>}
       </div>
+      {vaultOpen === "link" && (
+        <div className="card board-versions">
+          <div className="small dim">Select items on the board, then pick a Book of Secrets note. Its link ↗ opens the note on a PC that has it.</div>
+          <input className="input" autoFocus placeholder="Search notes, e.g. fly shot list" aria-label="Search Book of Secrets notes" value={noteQ} onChange={(e) => setNoteQ(e.target.value)} />
+          <div className="col" style={{ gap: 2, maxHeight: 260, overflow: "auto" }}>
+            {!found.length ? <div className="dim small">No notes match.</div> : found.map((n: Row) => (
+              <button key={n.path} className="btn sm ghost" style={{ justifyContent: "flex-start", textAlign: "left" }} title={n.path} onClick={() => linkNote(String(n.path))}>
+                <b>{n.name}</b>&nbsp;<span className="dim small">{String(n.path).split("/").slice(0, -1).join(" › ")}</span>
+              </button>
+            ))}
+          </div>
+          <div className="row" style={{ gap: 6 }}>
+            <button className="btn sm ghost" onClick={() => linkNote(null)}>Remove link from selected</button>
+            <button className="btn sm ghost" style={{ marginLeft: "auto" }} onClick={() => setVaultOpen("")}>Close</button>
+          </div>
+        </div>
+      )}
+      {vaultOpen === "save" && (
+        <div className="card board-versions" style={{ width: 480 }}>
+          <b className="small">Save to the Book of Secrets</b>
+          {!targets?.length ? <div className="dim small">No project here has a Book of Secrets folder.</div> : (
+            <>
+              <select className="input" aria-label="Project folder" value={bos?.target ?? ""} onChange={(e) => prepVault(e.target.value)}>
+                {!bos && <option value="">Pick a project…</option>}
+                {targets.map((t: Row) => <option key={t.id} value={t.id}>{t.name}</option>)}
+              </select>
+              {bos && (
+                <>
+                  <div className="small dim">Writes 2 new files (nothing is replaced):</div>
+                  <div className="mono" style={{ fontSize: 11, overflowWrap: "anywhere" }}>{bos.paths.map((p) => <div key={p}>{p}</div>)}</div>
+                  <img src={bos.png} alt="Board picture to save" style={{ maxWidth: "100%", maxHeight: 140, objectFit: "contain", alignSelf: "flex-start" }} />
+                  <pre className="small" style={{ maxHeight: 200, overflow: "auto", whiteSpace: "pre-wrap", margin: 0 }}>{bos.md}</pre>
+                </>
+              )}
+              <div className="row" style={{ gap: 6 }}>
+                <button className="btn sm primary" disabled={!bos} onClick={writeVault}>Write these 2 files</button>
+                <button className="btn sm ghost" style={{ marginLeft: "auto" }} onClick={() => { setVaultOpen(""); setBos(null); }}>Cancel</button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
       {versionsOpen && (
         <div className="card board-versions">
           <div className="row" style={{ gap: 6 }}>
