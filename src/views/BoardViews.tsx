@@ -244,8 +244,8 @@ export function notePath(link?: string | null): string {
   return /^[^\x00-\x1f[\]|`#^<>]+\.md$/i.test(p) ? p : "";
 }
 // Board text and comments come from teammates. Written into Paper's vault they must stay plain text: no backticks
-// (Dataview runs `= …` / `$= …`), no HTML or Templater tags, one line each.
-const plain = (t: string) => t.trim().split(/\s*\n\s*/).join(" / ").replace(/[\x00-\x1f]/g, " ").replace(/`/g, "'").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+// (Dataview runs `= …` / `$= …`), no HTML or Templater tags, no links/embeds (a remote ![](…) would load), one line each.
+const plain = (t: string) => t.trim().split(/\s*\n\s*/).join(" / ").replace(/[\x00-\x1f]/g, " ").replace(/`/g, "'").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/[\\[\]()!|$%*_#=^~]/g, "\\$&");
 type NoteEl = { type: string; isDeleted?: boolean; x: number; y: number; text?: string; link?: string | null };
 /** The Markdown note saved beside the board's PNG in the vault: its words, linked notes and open comments. */
 export function vaultNote(title: string, project: string, when: string, png: string, els: NoteEl[], comments: { who: string; text: string }[]): string {
