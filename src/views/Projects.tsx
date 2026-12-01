@@ -144,6 +144,12 @@ function Detail({ id }: { id: string }) {
   const maxWs = Math.max(1, ...workstreams.map((w) => w.commits));
   const events: Row[] = docs.data?.items ?? [];
 
+  const TAB_GROUPS: [string, string[]][] = [
+    ["Overview", ["overview", "activity"]],
+    ["Work", ["tasks", "actions", "tasklist", "work"]],
+    ["Code & agents", ["commits", "files", "agentfiles", "sessions", "launches"]],
+    ["Record", ["decisions", "log", "links", "reviews"]],
+  ];
   const allTabs: [string, string, number | null][] = [
     ["overview", "Dossier", null], ["activity", "Activity", null], ["work", "Workstreams & agents", null],
     ["actions", "Action items", null], ["tasks", "Task board", tasks.length], ["tasklist", "Task list", null], ["commits", "Commits", commits.data?.items.length ?? 0], ["files", "Files", files.length],
@@ -177,11 +183,22 @@ function Detail({ id }: { id: string }) {
       </div>
       <div className="row wrap" style={{ marginBottom: 20 }}><ProjectActions p={p} /></div>
       {p.git_error && <div className="errbox" style={{ marginBottom: 16 }}>git: {p.git_error}</div>}
+      {/* 15 tabs in four groups (declutter 2026-12-01): pick a group, then one of its pages; every page stays. */}
       <div className="tabs">
-        {tabs.map(([k, l, n]) => (
-          <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}{n != null && <span className="n">{n}</span>}</button>
-        ))}
+        {TAB_GROUPS.map(([g, keys]) => {
+          const mine = tabs.filter(([k]) => keys.includes(k));
+          if (!mine.length) return null;
+          return <button key={g} className={mine.some(([k]) => k === tab) ? "on" : ""} onClick={() => !mine.some(([k]) => k === tab) && setTab(mine[0][0])}>{g}</button>;
+        })}
       </div>
+      {(() => {
+        const mine = tabs.filter(([k]) => (TAB_GROUPS.find(([, keys]) => keys.includes(tab))?.[1] ?? []).includes(k));
+        return mine.length > 1 && (
+          <div className="subtabs" role="tablist">
+            {mine.map(([k, l, n]) => <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}{n != null && <span className="n">{n}</span>}</button>)}
+          </div>
+        );
+      })()}
       {tab === "overview" && (
         <div className="col" style={{ gap: 22 }}>
         <ChatCard c={chats.data?.find((c) => c.id === id || String(c.temp_ids ?? "").split(",").includes(id)) ?? { id, name: p.name, workspace: p.workspace }} />

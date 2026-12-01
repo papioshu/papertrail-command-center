@@ -618,3 +618,10 @@ body.phone .desk-only { display: none !important; }
 .sysbtn:focus-visible { outline: 1px solid var(--violet); outline-offset: 4px; }
 .sysmenu { position: absolute; top: 44px; right: 0; width: 230px; z-index: 40; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
 @media (max-width: 900px) { .bsep { margin: 0 4px; } .bgroup { flex: 0 0 auto; } }
+/* second-level tabs under a tab group (project pages) */
+.subtabs { display: flex; flex-wrap: wrap; gap: 4px; margin: -12px 0 20px; }
+.subtabs button { all: unset; cursor: pointer; padding: 5px 11px; border: 1px solid var(--line); border-radius: 999px; font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.14em; color: var(--muted); text-transform: uppercase; }
+.subtabs button:hover { color: var(--fg); border-color: var(--line-2); }
+.subtabs button.on { color: var(--violet-glow); border-color: var(--violet); background: rgba(124, 92, 255, 0.12); }
+.subtabs button .n { color: var(--dim); margin-left: 6px; }
+.subtabs button:focus-visible, .tabs button:focus-visible { outline: 1px solid var(--violet); outline-offset: 2px; }

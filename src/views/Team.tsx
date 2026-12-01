@@ -1066,6 +1066,8 @@ export default function Team() {
   const [open, setOpen] = useState<string | null>(() => (typeof params.open === "string" ? params.open : null)); // home's world panel opens a team workspace
   const [err, setErr] = useState<string | null>(null);
   const [leaving, setLeaving] = useState(false);
+  const [manage, setManage] = useState(() => localStorage.getItem("pt-team-manage") ?? "people");
+  useEffect(() => { localStorage.setItem("pt-team-manage", manage); }, [manage]);
   const [guide, setGuide] = useState<boolean | null>(null);
   const [device, setDevice] = useState<Row | null>(null);
   const s = status.data;
@@ -1127,15 +1129,33 @@ export default function Team() {
           {host.data?.installed && /:\/\/(127\.0\.0\.1|localhost):8770$/.test(String(s.url ?? "")) ? <NewWsCard me={s.name ?? ""} onDone={status.reload} onErr={setErr} /> : <Empty>You're not in any workspace on this hub right now.</Empty>}
         </div>
       )}
-      {s?.joined && !s.revoked && !current && owns && <People teams={teamOf} onErr={setErr} />}
-      {s?.joined && !s.revoked && !current && (
-        <label className="row small" style={{ gap: 8 }} title="Copies into 66 MEDIA ARCHIVE/<project>/WORKING/<folder>; never overwrites or deletes; images, video, audio and PDFs only">
-          <input type="checkbox" checked={!!s.vault_media} onChange={(e) => api.hubSetVaultMedia(e.target.checked).then(status.reload, (er) => setErr(String(er)))} />
-          Save team media into my Book of Secrets (66 MEDIA ARCHIVE › project › WORKING › folder)
-        </label>
-      )}
-      {s?.joined && !s.revoked && !current && <AccountCard onErr={setErr} />}
-      {s?.joined && !s.revoked && !current && <JoinMore me={s.name ?? ""} onDone={status.reload} onErr={setErr} />}
+      {/* Declutter 2026-12-01: the team and its work above; managing people, your sign-in and settings, one at a time below. */}
+      {s?.joined && !s.revoked && !current && (() => {
+        const tabs: [string, string][] = [...(owns ? [["people", "People"] as [string, string]] : []), ["account", "Your sign-in"], ["more", "Media & other teams"]];
+        const sel = tabs.some(([k]) => k === manage) ? manage : tabs[0][0];
+        return (
+          <>
+            <div className="sect" style={{ marginTop: 10 }}>
+              <h2>Manage</h2>
+              <div className="seg" role="tablist" aria-label="Manage">
+                {tabs.map(([k, l]) => <button key={k} role="tab" aria-selected={sel === k} className={sel === k ? "on" : ""} onClick={() => setManage(k)}>{l.toUpperCase()}</button>)}
+              </div>
+              <div className="rule" />
+            </div>
+            {sel === "people" && <People teams={teamOf} onErr={setErr} />}
+            {sel === "account" && <AccountCard onErr={setErr} />}
+            {sel === "more" && (
+              <div className="col" style={{ gap: 14 }}>
+                <label className="row small" style={{ gap: 8 }} title="Copies into 66 MEDIA ARCHIVE/<project>/WORKING/<folder>; never overwrites or deletes; images, video, audio and PDFs only">
+                  <input type="checkbox" checked={!!s.vault_media} onChange={(e) => api.hubSetVaultMedia(e.target.checked).then(status.reload, (er) => setErr(String(er)))} />
+                  Save team media into my Book of Secrets (66 MEDIA ARCHIVE › project › WORKING › folder)
+                </label>
+                <JoinMore me={s.name ?? ""} onDone={status.reload} onErr={setErr} />
+              </div>
+            )}
+          </>
+        );
+      })()}
       {device && (
         <Modal title="Add another device" onClose={() => setDevice(null)} foot={<button className="btn primary" onClick={() => setDevice(null)}>Done</button>}>
           <LinkBox link={device.link} qr={device.qr_svg} note="Scan with your iPhone or iPad camera, or open the link on another PC (TEAM › paste it). Works once, for 15 minutes. Tailscale must be on there too." />
