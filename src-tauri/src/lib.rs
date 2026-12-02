@@ -233,6 +233,7 @@ pub fn run() {
             assets::assets_open,
             assets::assets_share,
             assets::assets_overview,
+            assets::assets_tree,
             hub_client::hub_media_edit,
             hub_client::hub_media_export,
             commands::open_url,

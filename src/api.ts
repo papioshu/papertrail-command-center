@@ -202,6 +202,7 @@ export const api = {
   assetsRead: (project: string, root: string, rel: string) => call<string>("assets_read", { project, root, rel }),
   assetsOpen: (project: string, root: string, rel: string) => call<void>("assets_open", { project, root, rel }),
   assetsShare: (project: string, root: string, rel: string, workspace: string, hubProject: string, folder: string, tags: string[]) => call<string>("assets_share", { project, root, rel, workspace, hubProject, folder, tags }),
+  assetsTree: (projects: string[]) => call<Row[]>("assets_tree", { projects }),
   assetsOverview: (projects: string[]) => call<Row[]>("assets_overview", { projects }),
   hubSetVaultMedia: (on: boolean) => call<void>("hub_set_vault_media", { on }),
   /** Media: pass the file name, get a data: URL. Snapshot: no name, get its JSON. */

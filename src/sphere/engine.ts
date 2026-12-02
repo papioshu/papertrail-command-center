@@ -11,7 +11,9 @@ export type SphereNode = {
   color: [number, number, number];
   activityDays: number; // days since last recorded activity
   weight: number; // open tasks, drives core size
-  parent?: string; // sub-project: placed as a satellite of its parent node
+  parent?: string; // sub-project, folder or file: placed as a satellite of its parent node (any depth)
+  scale?: number; // folders and files are drawn smaller than projects (1 = project)
+  spread?: boolean; // laid out like a project (its own spot on the globe) though it has a parent: a linked folder
 };
 export type SphereLink = { a: string; b: string; n: number };
 
@@ -174,7 +176,7 @@ export function layoutNodes(nodes: SphereNode[]): Map<string, V3> {
   ws.forEach((w, wi) => {
     const c = fib(wi, Math.max(ws.length, 2));
     const all = nodes.filter((n) => n.workspace === w);
-    const members = all.filter((n) => !n.parent || !all.some((m) => m.id === n.parent));
+    const members = all.filter((n) => n.spread || !n.parent || !all.some((m) => m.id === n.parent));
     const t1 = norm(cross(c, Math.abs(c[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]));
     const t2 = cross(c, t1);
     members.forEach((m, i) => {
@@ -187,16 +189,21 @@ export function layoutNodes(nodes: SphereNode[]): Map<string, V3> {
       const a = (i / members.length) * Math.PI * 2, r = 0.2 + 0.03 * members.length;
       out.set(m.id, norm([c[0] + (t1[0] * Math.cos(a) + t2[0] * Math.sin(a)) * r, c[1] + (t1[1] * Math.cos(a) + t2[1] * Math.sin(a)) * r, c[2] + (t1[2] * Math.cos(a) + t2[2] * Math.sin(a)) * r]));
     });
-    // satellites: tight ring around their parent
-    for (const m of members) {
-      const kids = all.filter((n) => n.parent === m.id);
-      const pd = out.get(m.id)!;
+    // satellites: a ring around their parent, then their own satellites around them, smaller each level
+    const ring = (pid: string, depth: number) => {
+      const kids = all.filter((n) => n.parent === pid && !n.spread);
+      if (!kids.length) return;
+      const pd = out.get(pid)!;
       const k1 = norm(cross(pd, Math.abs(pd[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0])), k2 = cross(pd, k1);
+      const r = depth === 1 ? Math.min(0.3, 0.075 + 0.014 * Math.max(0, kids.length - 3)) : Math.min(0.11, 0.03 + 0.007 * kids.length) / (depth - 0.6);
       kids.forEach((k, i) => {
-        const a = (i / kids.length) * Math.PI * 2 + 0.6, r = 0.075;
+        const a = (i / kids.length) * Math.PI * 2 + 0.6 + depth * 0.9;
         out.set(k.id, norm([pd[0] + (k1[0] * Math.cos(a) + k2[0] * Math.sin(a)) * r, pd[1] + (k1[1] * Math.cos(a) + k2[1] * Math.sin(a)) * r, pd[2] + (k1[2] * Math.cos(a) + k2[2] * Math.sin(a)) * r]));
+        if (depth < 6) ring(k.id, depth + 1);
       });
-    }
+    };
+    for (const m of members) ring(m.id, 1);
+    for (const n of all) if (!out.has(n.id)) out.set(n.id, c); // never leave a node unplaced
   });
   return out;
 }
@@ -433,15 +440,16 @@ export function buildParticles(nodes: SphereNode[], links: SphereLink[], dirs: M
     const live = n.activityDays < 1 ? 1 : n.activityDays < 7 ? 0.8 : n.activityDays < 30 ? 0.55 : 0.3;
     const freq = n.activityDays < 1 ? 0.9 : n.activityDays < 7 ? 0.5 : n.activityDays < 30 ? 0.25 : 0.0;
     curWs = wsIds.indexOf(n.workspace);
+    const sc = n.scale ?? 1;
     const live2 = Math.max(live, 0.55); // every project stays clearly visible; activity only modulates
     const c: V3 = [n.color[0] * live2, n.color[1] * live2, n.color[2] * live2];
     // soft wide halo, then a bright core (projects must read clearly on the map)
-    push(d, Y, [c[0] * 0.55, c[1] * 0.55, c[2] * 0.7], 30 + Math.min(14, Math.sqrt(n.weight) * 3), freq, 4, i, r(), freq ? 0.12 : 0);
-    push(d, Y, [Math.min(1.6, c[0] * 2.4 + 0.3), Math.min(1.6, c[1] * 2.4 + 0.3), Math.min(1.6, c[2] * 2.4 + 0.3)], 13 + Math.min(8, Math.sqrt(n.weight) * 2.4), freq, 4, i, r(), freq ? 0.22 : 0);
+    push(d, Y, [c[0] * 0.55, c[1] * 0.55, c[2] * 0.7], (30 + Math.min(14, Math.sqrt(n.weight) * 3)) * sc, freq, 4, i, r(), freq ? 0.12 : 0);
+    push(d, Y, [Math.min(1.6, c[0] * 2.4 + 0.3), Math.min(1.6, c[1] * 2.4 + 0.3), Math.min(1.6, c[2] * 2.4 + 0.3)], (13 + Math.min(8, Math.sqrt(n.weight) * 2.4)) * sc, freq, 4, i, r(), freq ? 0.22 : 0);
     // cluster: gaussian cloud hugging the surface around the node; phase = distance (for the hover ripple)
     const t1 = norm(cross(d, Math.abs(d[1]) < 0.9 ? Y : [1, 0, 0])), t2 = cross(d, t1);
-    for (let k = 0; k < q.cluster; k++) {
-      const a = gauss(r) * 0.07, b = gauss(r) * 0.07;
+    for (let k = 0; k < Math.round(q.cluster * sc * sc); k++) {
+      const a = gauss(r) * 0.07 * sc, b = gauss(r) * 0.07 * sc;
       const p = norm([d[0] + t1[0] * a + t2[0] * b, d[1] + t1[1] * a + t2[1] * b, d[2] + t1[2] * a + t2[2] * b]);
       const h = 1 + Math.abs(gauss(r)) * 0.012;
       const mix = 0.55 + r() * 0.45;

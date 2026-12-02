@@ -33,6 +33,12 @@ export default function Sphere({ projects, links, selected, highlightWorkspace, 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const parents = useMemo(() => parentOf(projects), [sig]);
   const nodes: SphereNode[] = useMemo(() => projects.map((p) => {
+    // Folders and files of a project's linked folders (D065): smaller, quieter satellites in the world's tint.
+    if (p.kind) {
+      const t = look.tint, f = p.kind === "file", top = !String(p.parent ?? "").startsWith("asset:");
+      const c: [number, number, number] = f ? [t[0] * 0.55 + 0.5, t[1] * 0.55 + 0.5, t[2] * 0.55 + 0.5] : [t[0] * 0.95 + 0.08, t[1] * 0.95 + 0.08, t[2] * 0.95 + 0.12];
+      return { id: p.id, workspace: p.workspace, color: c, activityDays: 999, weight: 0, parent: p.parent, scale: f ? 0.3 : top ? 0.62 : 0.44, spread: !f && top };
+    }
     const g = hex(brand(p.workspace).glow);
     // brand identity, pulled toward the world's tint so the palette stays coherent
     const t = look.tint;
@@ -46,7 +52,7 @@ export default function Sphere({ projects, links, selected, highlightWorkspace, 
       if (seen.has(k)) return [];
       seen.add(k);
       return [{ a: l.project_id, b: l.target_id, n: l.n }];
-    });
+    }).concat(projects.filter((p) => p.kind && ids.has(p.parent) && !String(p.parent).startsWith("asset:")).map((p) => ({ a: String(p.parent), b: String(p.id), n: 1 }))); // a linked folder's arc to its project
   }, [sig]);
   const byId = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
 
@@ -244,12 +250,14 @@ export default function Sphere({ projects, links, selected, highlightWorkspace, 
   const shown = useMemo(() => {
     const pri = (l: { id: string; z: number }) => {
       const p = byId.get(l.id);
-      return (l.id === hover || l.id === selected ? 10 : 0) + (highlightWorkspace && p?.workspace === highlightWorkspace ? 5 : 0) + l.z;
+      return (l.id === hover || l.id === selected ? 10 : 0) + (highlightWorkspace && p?.workspace === highlightWorkspace ? 5 : 0) + l.z - (p?.kind ? 1.5 : 0); // projects named before folders
     };
     const placed: { x0: number; y0: number; x1: number; y1: number }[] = [];
     const out: typeof labels = [];
     for (const l of [...labels].sort((a, b) => pri(b) - pri(a))) {
       if (parents.has(l.id) && l.id !== hover && l.id !== selected) continue; // satellites are named on hover
+      const a = byId.get(l.id);
+      if (a?.kind && l.id !== hover && (a.kind === "file" || String(a.parent).startsWith("asset:"))) continue; // only linked folders are named until hovered
       const w = shortName(byId.get(l.id)?.name).length * 7.4 + 18, box = { x0: l.x + 10, y0: l.y - 10, x1: l.x + 10 + w, y1: l.y + 6 };
       const hit = placed.some((b) => box.x0 < b.x1 && box.x1 > b.x0 && box.y0 < b.y1 && box.y1 > b.y0);
       if (hit && pri(l) < 10) continue;
@@ -270,7 +278,7 @@ export default function Sphere({ projects, links, selected, highlightWorkspace, 
         return (
           <div key={l.id} className={`slabel ${hot ? "hot" : ""}`} style={{ transform: `translate(${l.x + 14}px, ${l.y - 8}px)`, opacity: hot ? 1 : l.z > 0 ? 0.6 + 0.4 * l.z : 0.32 + 0.25 * (1 + l.z), zIndex: hot ? 3 : l.z > 0 ? 2 : 1 }}>
             <span className="n">{shortName(p?.name)}{kidCount.get(l.id) ? <span className="plus"> +{kidCount.get(l.id)}</span> : null}</span>
-            {(l.id === hover || l.id === selected) && shortName(p?.name) !== p?.workspace && <span className="m">{p?.workspace}</span>}
+            {(l.id === hover || l.id === selected) && shortName(p?.name) !== p?.workspace && <span className="m">{p?.kind === "file" ? "file · click to preview" : p?.kind === "folder" ? "folder · click to browse" : p?.workspace}</span>}
           </div>
         );
       })}
@@ -282,7 +290,7 @@ export default function Sphere({ projects, links, selected, highlightWorkspace, 
 /** No-WebGL fallback: identical layout, orthographic, interactive. */
 function SvgFallback({ projects, links, selected, onHover, onOpen, rim }: { projects: Row[]; links: SphereLink[]; selected: string | null; onHover: (id: string | null) => void; onOpen: (id: string) => void; rim: [number, number, number] }) {
   const rgb = `rgb(${rim.map((v) => Math.round(Math.min(1, v) * 255)).join(",")})`;
-  const nodes: SphereNode[] = projects.map((p) => ({ id: p.id, workspace: p.workspace, color: [0.7, 0.6, 1], activityDays: daysSince(p.last_activity), weight: p.active_tasks || 0 }));
+  const nodes: SphereNode[] = projects.map((p) => ({ id: p.id, workspace: p.workspace, color: [0.7, 0.6, 1], activityDays: daysSince(p.last_activity), weight: p.active_tasks || 0, parent: p.parent }));
   const dirs = layoutNodes(nodes);
   const yaw = 0.6, tilt = 0.32;
   const proj = (d: [number, number, number]) => {
@@ -298,8 +306,8 @@ function SvgFallback({ projects, links, selected, onHover, onOpen, rim }: { proj
         {links.map((l, i) => { const a = dirs.get(l.a), b = dirs.get(l.b); if (!a || !b) return null; const p = proj(a), q = proj(b); return <line key={i} x1={p.x} y1={p.y} x2={q.x} y2={q.y} stroke="#b8a4e3" strokeOpacity={0.25} />; })}
         {projects.map((p) => { const d = dirs.get(p.id)!; const s = proj(d); const front = s.z > -0.2; return (
           <g key={p.id} opacity={front ? 1 : 0.3} style={{ cursor: "pointer" }} onMouseEnter={() => onHover(p.id)} onMouseLeave={() => onHover(null)} onClick={() => onOpen(p.id)}>
-            <circle cx={s.x} cy={s.y} r={p.id === selected ? 7 : 5} fill={brand(p.workspace).glow} />
-            {front && s.z > 0.15 && <text x={s.x + 9} y={s.y + 3} fill="#ece8fb" fontSize={8} fontFamily="Consolas, monospace">{p.name}</text>}
+            <circle cx={s.x} cy={s.y} r={p.kind === "file" ? 2 : p.kind ? 3 : p.id === selected ? 7 : 5} fill={brand(p.workspace).glow} />
+            {front && s.z > 0.15 && !p.kind && <text x={s.x + 9} y={s.y + 3} fill="#ece8fb" fontSize={8} fontFamily="Consolas, monospace">{p.name}</text>}
           </g>
         ); })}
       </svg>

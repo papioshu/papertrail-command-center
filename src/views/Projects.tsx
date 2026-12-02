@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import FolderMap from "./FolderMap";
 import { ActionBoard } from "./Actions";
 import { ChatCard } from "./Chat";
@@ -101,8 +101,9 @@ function EvidenceLink({ e }: { e: Row }) {
 }
 
 function Detail({ id }: { id: string }) {
-  const { nav, launch, params } = useNav();
+  const { nav, launch, params, crumb } = useNav();
   const d = useAsync(() => api.project(id), [id], ["projects-updated"]);
+  useEffect(() => { if (d.data?.project?.name) crumb?.(String(d.data.project.name)); }, [d.data?.project?.name]); // eslint-disable-line react-hooks/exhaustive-deps
   const settings = useAsync(() => api.settings(), []);
   const [range, setRange] = useState<Range>(rangeFor("90d"));
   const act = useAsync(() => api.activity(id, range.from, range.to), [id, range.from, range.to], ["projects-updated"]);
@@ -167,10 +168,6 @@ function Detail({ id }: { id: string }) {
 
   return (
     <div>
-      <div className="row" style={{ marginBottom: 14 }}>
-        <button className="btn sm" onClick={() => nav("overview")}>← Dashboard</button>
-        <button className="btn sm ghost" onClick={() => nav("projects")}>All projects</button>
-      </div>
       <div className="hero" style={{ marginBottom: 26 }}>
         <div style={{ minWidth: 0 }}>
           <div className="row"><span className="label" style={{ color: b.glow }}>{p.workspace}</span><span className="chip">{p.source === "registry" ? "Book of Secrets" : p.source}</span>
@@ -202,7 +199,7 @@ function Detail({ id }: { id: string }) {
           </div>
         );
       })()}
-      {tab === "assets" && <Suspense fallback={<div className="skeleton" />}><ProjectAssets project={id} initialRoot={typeof params.root === "string" ? params.root : undefined} /></Suspense>}
+      {tab === "assets" && <Suspense fallback={<div className="skeleton" />}><ProjectAssets project={id} initialRoot={typeof params.root === "string" ? params.root : undefined} initialRel={typeof params.rel === "string" ? params.rel : ""} initialFile={typeof params.file === "string" ? params.file : undefined} /></Suspense>}
       {tab === "overview" && (
         <div className="col" style={{ gap: 22 }}>
         <ChatCard c={chats.data?.find((c) => c.id === id || String(c.temp_ids ?? "").split(",").includes(id)) ?? { id, name: p.name, workspace: p.workspace }} />

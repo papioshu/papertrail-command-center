@@ -1118,6 +1118,8 @@ function WorkspacePage({ w, me, onBack, onErr, initialTab, add }: { w: Row; me: 
   const [project, setProject] = useState("");
   const [tab, setTab] = useState<Tab>(() => ((TABS as readonly string[]).includes(initialTab ?? "") ? initialTab as Tab : "overview"));
   const [place, setPlace] = useState<{ board: string; media: string } | null>(null); // media preview → "Place on board"
+  const { crumb } = useNav();
+  useEffect(() => { crumb?.(String(w.name ?? "")); return () => crumb?.(null); }, [w.name]); // eslint-disable-line react-hooks/exhaustive-deps
   const b = board.data;
   const br = brand(w.name);
   if (board.error) return <ErrBox error={board.error} />;

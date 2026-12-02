@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { api, dashboardClosed, on, onConnection, openOnPc, PHONE, phonePaired, TEAMMATE, teamTools, type LaunchReq, type Row } from "./api";
 import { ago, Barcode, Boundary, LaunchDialog, NavCtx, useAsync, type View } from "./ui";
 import Overview from "./views/Overview";
@@ -22,13 +22,41 @@ import GhostButton from "./Ghost";
 
 // PapertrailOS bracketed bottom navigation.
 // Every view stays; grouped so the bar reads as four kinds of place instead of twelve equal words.
-const NAV_GROUPS: { name: string; items: [View, string][] }[] = [
-  { name: "Work", items: [["overview", "OVERVIEW"], ["projects", "PROJECTS"], ["actions", "ACTIONS"], ["calendar", "CALENDAR"]] },
-  { name: "Team", items: [["team", "TEAM"], ["chat", "CHAT"]] },
-  { name: "Agents", items: [["agents", "AGENTS"], ["launchpad", "LAUNCHPAD"]] },
-  { name: "Intel", items: [["graph", "THE GRAPH"], ["discovery", "DISCOVERY"], ["timeline", "TIMELINE"]] },
-  { name: "System", items: [["settings", "SETTINGS"]] },
+/* Navigation (owner 2026-12-02: "make it obvious where to go and how to get back"): five sections plus Settings
+   instead of twelve equal buttons. Every page is still here: a section's pages show as tabs in the bar at the top
+   of the page, with Back and a breadcrumb. Home stays bare so the worlds are the centrepiece. */
+const SECTIONS: { id: string; label: string; hint: string; views: [View, string][] }[] = [
+  { id: "home", label: "HOME", hint: "The three worlds", views: [["overview", "Home"]] },
+  { id: "work", label: "WORK", hint: "Projects, action items, calendar", views: [["projects", "Projects"], ["actions", "Action items"], ["calendar", "Calendar"]] },
+  { id: "team", label: "TEAM", hint: "Team workspaces, boards, media, chat", views: [["team", "Workspaces"], ["chat", "Chat"]] },
+  { id: "agents", label: "AGENTS", hint: "Agents and launches", views: [["agents", "Agents"], ["launchpad", "Launchpad"]] },
+  { id: "intel", label: "INTEL", hint: "Graph, discovery, timeline", views: [["graph", "The Graph"], ["discovery", "Discovery"], ["timeline", "Timeline"]] },
+  { id: "system", label: "SETTINGS", hint: "Settings", views: [["settings", "Settings"]] },
 ];
+const sectionOf = (v: View) => (v === "workspace" ? SECTIONS[0] : SECTIONS.find((s) => s.views.some(([k]) => k === v)) ?? SECTIONS[0]);
+const labelOf = (v: View) => (v === "workspace" ? "Workspace" : SECTIONS.flatMap((s) => s.views).find(([k]) => k === v)?.[1] ?? v);
+
+function SectionBar({ view, params, crumb, nav, back, canBack }: { view: View; params: Row; crumb: string | null; nav: (v: View, p?: Row) => void; back: () => void; canBack: boolean }) {
+  if (view === "overview") return null;
+  const s = sectionOf(view);
+  const pages = s.views.filter(([k]) => !PHONE || k === "team" || PHONE_VIEWS.includes(k));
+  const deep = crumb ?? (view === "projects" && params.id ? String(params.id) : view === "workspace" && params.ws ? String(params.ws) : null);
+  return (
+    <div className="secbar">
+      <button className="btn sm ghost" onClick={back} title={canBack ? "Back to the previous page (mouse back button, or Esc on a detail page)" : "Back to Home"}>← {canBack ? "Back" : "Home"}</button>
+      <nav className="crumbs" aria-label="You are here">
+        <button onClick={() => nav("overview")}>Home</button><span>›</span>
+        {s.id !== "home" && <><button onClick={() => nav(s.views[0][0])}>{s.label}</button><span>›</span></>}
+        {deep ? <><button onClick={() => nav(view)}>{labelOf(view)}</button><span>›</span><b>{deep}</b></> : <b>{labelOf(view)}</b>}
+      </nav>
+      {pages.length > 1 && (
+        <div className="subtabs sec" role="tablist" aria-label={s.label}>
+          {pages.map(([k, l]) => <button key={k} role="tab" aria-selected={view === k} className={view === k ? "on" : ""} onClick={() => nav(k)}>{l}</button>)}
+        </div>
+      )}
+    </div>
+  );
+}
 
 /** TEAM from the phone or Paper's Command Center (D057): workspaces are edited on the team page, signed in as
  *  yourself, so edits carry your own name and role (this view speaks for Paper's PC and only reads). */
@@ -244,12 +272,20 @@ export default function App() {
   const [unpaired, setUnpaired] = useState(PHONE && !phonePaired());
   useEffect(() => { const f = () => setUnpaired(true); window.addEventListener("pt-unpaired", f); return () => window.removeEventListener("pt-unpaired", f); }, []);
   alertless = setNotice;
-  const nav = (v: View, p: Row = {}) => { setView(v); setParams(p); };
+  const hist = useRef<{ view: View; params: Row }[]>([]);
+  const [crumb, setCrumb] = useState<string | null>(null); // a detail page's name for the breadcrumb
+  const [visit, setVisit] = useState(0); // every navigation remounts the page (a section click starts it fresh)
+  const go = (v: View, p: Row) => { setView(v); setParams(p); setCrumb(null); setVisit((n) => n + 1); };
+  const nav = (v: View, p: Row = {}) => {
+    if (v !== view || JSON.stringify(p) !== JSON.stringify(params)) hist.current = [...hist.current.slice(-40), { view, params }];
+    go(v, p);
+  };
+  const back = () => { const prev = hist.current.pop(); if (prev) go(prev.view, prev.params); else go("overview", {}); };
   // From a project page, Escape or the mouse "back" button returns to the dashboard home (the map).
   useEffect(() => {
-    if (!((view === "projects" && params.id) || view === "workspace")) return;
-    const key = (e: KeyboardEvent) => { if (e.key === "Escape" && !document.querySelector(".scrim")) nav("overview"); };
-    const mouse = (e: MouseEvent) => { if (e.button === 3) { e.preventDefault(); nav("overview"); } };
+    const detail = (view === "projects" && params.id) || view === "workspace";
+    const key = (e: KeyboardEvent) => { if (detail && e.key === "Escape" && !document.querySelector(".scrim, .board-shell")) back(); };
+    const mouse = (e: MouseEvent) => { if (e.button === 3) { e.preventDefault(); back(); } };
     window.addEventListener("keydown", key);
     window.addEventListener("mouseup", mouse);
     return () => { window.removeEventListener("keydown", key); window.removeEventListener("mouseup", mouse); };
@@ -262,7 +298,7 @@ export default function App() {
   const page = PHONE && view === "team" ? <TeamHandoff /> : blocked ? <div className="empty">This page is on the PC only. The phone is read-only.</div> : { overview: <Overview />, workspace: <Workspace />, projects: <Projects />, actions: <Actions />, team: <Team />, calendar: <Calendar />, chat: <Chat />, agents: <Agents />, launchpad: <Launchpad />, graph: <Graph />, discovery: <Discovery />, timeline: <Timeline />, settings: <Settings /> }[view];
 
   return (
-    <NavCtx.Provider value={{ nav, params, launch }}>
+    <NavCtx.Provider value={{ nav, params, launch, crumb: setCrumb }}>
       <div className="backdrop" />
       <div className="shell">
         <header className="topbar">
@@ -289,7 +325,8 @@ export default function App() {
           <div className="ptbadge">PT</div>
         </header>
         <main className="main">
-          <Boundary name={view} key={view + JSON.stringify(params)}>
+          <SectionBar view={view} params={params} crumb={crumb} nav={nav} back={back} canBack={hist.current.length > 0} />
+          <Boundary name={view} key={visit}>
             <Suspense fallback={<div className="skeleton" />}>{page}</Suspense>
           </Boundary>
         </main>
@@ -301,11 +338,9 @@ export default function App() {
           {notice && <span style={{ color: "var(--signal)", cursor: "pointer" }} onClick={() => setNotice(null)}>{notice} ✕</span>}
           <nav className="bnav">
             <span className="br">[</span>
-            {NAV_GROUPS.map((g) => ({ ...g, items: g.items.filter(([k]) => !PHONE || k === "team" || PHONE_VIEWS.includes(k)) })).filter((g) => g.items.length).map((g, gi) => (
-              <span key={g.name} className="bgroup" role="group" aria-label={g.name}>
-                {gi > 0 && <span className="bsep" aria-hidden />}
-                {g.items.map(([k, label]) => <button key={k} className={view === k || (k === "overview" && view === "workspace") ? "on" : ""} onClick={() => nav(k)}>{label}</button>)}
-              </span>
+            {SECTIONS.filter((g) => !PHONE || g.views.some(([k]) => k === "team" || PHONE_VIEWS.includes(k))).map((g) => (
+              <button key={g.id} className={`sec-btn ${sectionOf(view).id === g.id ? "on" : ""}`} title={g.hint}
+                onClick={() => nav(g.views.find(([k]) => !PHONE || k === "team" || PHONE_VIEWS.includes(k))?.[0] ?? g.views[0][0])}>{g.label}</button>
             ))}
             <span className="br">]</span>
           </nav>

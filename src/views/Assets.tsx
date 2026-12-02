@@ -14,12 +14,12 @@ const RANK: Record<string, number> = { owner: 0, admin: 1, editor: 2, contributo
 export const canUpload = (role: string) => (RANK[role] ?? 9) <= RANK.contributor;
 
 /** The project page's "Folders & art" tab. */
-export default function ProjectAssets({ project, initialRoot }: { project: string; initialRoot?: string }) {
+export default function ProjectAssets({ project, initialRoot, initialRel = "", initialFile }: { project: string; initialRoot?: string; initialRel?: string; initialFile?: string }) {
   const info = useAsync(() => api.assetsGet(project), [project]);
   const [root, setRoot] = useState<string>(initialRoot ?? "");
-  const [rel, setRel] = useState("");
+  const [rel, setRel] = useState(initialRel);
   const [all, setAll] = useState(false);
-  const [view, setView] = useState<Row | null>(null);
+  const [view, setView] = useState<Row | null>(initialFile ? { name: initialFile } : null); // a file node on the globe opens its preview
   const [editing, setEditing] = useState(false);
   const roots: Row[] = info.data?.roots ?? [];
   const cur = roots.find((r) => r.id === root) ?? roots.find((r) => r.kind === "linked" && r.exists) ?? roots.find((r) => r.exists);
@@ -32,6 +32,7 @@ export default function ProjectAssets({ project, initialRoot }: { project: strin
   const pics = entries.filter((e) => !e.dir && IMG.test(e.name));
   const path = (n: string) => (rel ? `${rel}/${n}` : n);
   const pick = (id: string) => { setRoot(id); setRel(""); };
+  const full = view && !view.size ? entries.find((e) => e.name === view.name) ?? view : view;
 
   return (
     <div className="assets">
@@ -90,7 +91,7 @@ export default function ProjectAssets({ project, initialRoot }: { project: strin
           </>
         )}
       </section>
-      {view && cur && <Preview project={project} projectName={String(d.name)} root={cur} rel={path(view.name)} e={view} onClose={() => setView(null)} />}
+      {full && cur && <Preview project={project} projectName={String(d.name)} root={cur} rel={path(full.name)} e={full} onClose={() => setView(null)} />}
       {editing && <LinkEditor project={project} d={d} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); info.reload(); }} />}
     </div>
   );

@@ -48,7 +48,7 @@ fn config(c: &rusqlite::Connection) -> Value {
 
 struct Root { id: String, kind: &'static str, label: String, category: String, path: PathBuf }
 
-fn roots(st: &State<AppState>, project: &str) -> R<(Value, Vec<Root>)> {
+fn roots_of(st: &State<AppState>, project: &str) -> R<(Value, Vec<Root>)> {
     let c = st.db.lock().map_err(|_| "database lock poisoned")?;
     let p = rows(&c, "SELECT name, repo_path, vault_dir FROM projects WHERE id = ?1", [project])?.into_iter().next().ok_or("unknown project")?;
     let cfg = config(&c)[project].clone();
@@ -145,7 +145,7 @@ fn github(repo: &Path) -> Option<String> {
 
 #[tauri::command(async)]
 pub fn assets_get(st: State<AppState>, project: String) -> R<Value> {
-    let (meta, rs) = roots(&st, &project)?;
+    let (meta, rs) = roots_of(&st, &project)?;
     let gh = rs.iter().find(|r| r.kind == "repo").and_then(|r| github(&r.path));
     let list: Vec<Value> = rs.iter().map(|r| json!({ "id": r.id, "kind": r.kind, "label": r.label, "category": r.category, "path": r.path.display().to_string(), "exists": r.path.is_dir() })).collect();
     Ok(json!({ "name": meta["name"], "site": meta["site"], "github": gh, "roots": list, "categories": CATEGORIES.iter().map(|(k, l)| json!([k, l])).collect::<Vec<_>>() }))
@@ -195,7 +195,7 @@ pub fn assets_set(st: State<AppState>, project: String, site: Option<String>, fo
 
 #[tauri::command(async)]
 pub fn assets_list(st: State<AppState>, project: String, root: String, rel: String, all: Option<bool>) -> R<Value> {
-    let (_, rs) = roots(&st, &project)?;
+    let (_, rs) = roots_of(&st, &project)?;
     let all = all.unwrap_or(false);
     Ok(list(&resolve(&root_of(&rs, &root)?.path, &rel, all)?, all))
 }
@@ -203,7 +203,7 @@ pub fn assets_list(st: State<AppState>, project: String, root: String, rel: Stri
 /// A file's bytes as a data URL for previews (images and PDFs only; the page downsizes thumbnails itself).
 #[tauri::command(async)]
 pub fn assets_read(st: State<AppState>, project: String, root: String, rel: String) -> R<String> {
-    let (_, rs) = roots(&st, &project)?;
+    let (_, rs) = roots_of(&st, &project)?;
     let p = resolve(&root_of(&rs, &root)?.path, &rel, true)?;
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mime = crate::hub_client::mime(&name);
@@ -222,7 +222,7 @@ pub fn assets_read(st: State<AppState>, project: String, root: String, rel: Stri
 
 #[tauri::command(async)]
 pub fn assets_open(st: State<AppState>, project: String, root: String, rel: String) -> R<()> {
-    let (_, rs) = roots(&st, &project)?;
+    let (_, rs) = roots_of(&st, &project)?;
     let p = resolve(&root_of(&rs, &root)?.path, &rel, true)?;
     let mut cmd = std::process::Command::new("explorer");
     if p.is_file() { cmd.arg(format!("/select,{}", p.display())); } else { cmd.arg(&p); }
@@ -235,7 +235,7 @@ pub fn assets_open(st: State<AppState>, project: String, root: String, rel: Stri
 #[allow(clippy::too_many_arguments)]
 #[tauri::command(async)]
 pub fn assets_share(st: State<AppState>, h: State<HubState>, project: String, root: String, rel: String, workspace: String, hub_project: String, folder: Option<String>, tags: Option<Vec<String>>) -> R<String> {
-    let (meta, rs) = roots(&st, &project)?;
+    let (meta, rs) = roots_of(&st, &project)?;
     let r = root_of(&rs, &root)?;
     let p = resolve(&r.path, &rel, true)?;
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -265,7 +265,7 @@ pub fn assets_share(st: State<AppState>, h: State<HubState>, project: String, ro
 pub fn assets_overview(st: State<AppState>, projects: Vec<String>) -> R<Vec<Value>> {
     let mut out = Vec::new();
     for id in projects.iter().take(40) {
-        let Ok((meta, rs)) = roots(&st, id) else { continue };
+        let Ok((meta, rs)) = roots_of(&st, id) else { continue };
         let folders: Vec<Value> = rs.iter().filter(|r| r.kind == "linked").map(|r| {
             let (mut budget, mut n) = (4000usize, (0usize, 0usize));
             if r.path.is_dir() { count_images(&r.path, &mut budget, &mut n); }
@@ -274,6 +274,62 @@ pub fn assets_overview(st: State<AppState>, projects: Vec<String>) -> R<Vec<Valu
         out.push(json!({ "project": id, "name": meta["name"], "site": meta["site"], "repo": rs.iter().any(|r| r.kind == "repo"), "vault": rs.iter().any(|r| r.kind == "vault"), "folders": folders }));
     }
     Ok(out)
+}
+
+/// Globe nodes for a world (owner 2026-12-02: "show more of the folders inside as the nodes, and files such as concept
+/// art"): each linked folder, its sub-folders two levels down (at most 8 per folder) and up to 6 images per folder.
+/// Bounded: at most 220 nodes per call, nothing read but folder listings.
+pub fn tree(roots: &[(String, String, PathBuf)], cap: usize) -> Vec<Value> {
+    let mut out = Vec::new();
+    for (project, root, path) in roots {
+        if out.len() >= cap || !path.is_dir() { continue; }
+        let rid = format!("asset:{project}|{root}|");
+        out.push(json!({ "id": rid, "parent": project, "project": project, "root": root, "rel": "", "kind": "folder" }));
+        let mut queue = vec![(String::new(), rid.clone(), 0usize)];
+        while let Some((rel, pid, depth)) = queue.pop() {
+            let dir = if rel.is_empty() { path.clone() } else { path.join(&rel) };
+            let l = list(&dir, false);
+            let mut dirs = 0;
+            let mut files = 0;
+            for e in l["entries"].as_array().into_iter().flatten() {
+                if out.len() >= cap { break; }
+                let n = e["name"].as_str().unwrap_or("");
+                let r = if rel.is_empty() { n.to_string() } else { format!("{rel}/{n}") };
+                let id = format!("asset:{project}|{root}|{r}");
+                if e["dir"] == true {
+                    if depth >= 2 || dirs >= 8 { continue; }
+                    dirs += 1;
+                    out.push(json!({ "id": id, "parent": pid, "project": project, "root": root, "rel": r, "name": n, "kind": "folder" }));
+                    queue.insert(0, (r, id, depth + 1)); // breadth first: every folder before the deeper ones
+                } else if files < 6 && [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".psd"].iter().any(|x| n.to_lowercase().ends_with(x)) {
+                    files += 1;
+                    out.push(json!({ "id": id, "parent": pid, "project": project, "root": root, "rel": r, "name": n, "kind": "file" }));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[tauri::command(async)]
+pub fn assets_tree(st: State<AppState>, projects: Vec<String>) -> R<Vec<Value>> {
+    let mut roots = Vec::new();
+    let mut labels = std::collections::HashMap::new();
+    for id in projects.iter().take(60) {
+        let Ok((_, rs)) = roots_of(&st, id) else { continue };
+        for r in rs.into_iter().filter(|r| r.kind == "linked") {
+            labels.insert(format!("asset:{id}|{}|", r.id), (r.label.clone(), r.category.clone()));
+            roots.push((id.clone(), r.id, r.path));
+        }
+    }
+    let mut t = tree(&roots, 220);
+    for n in &mut t {
+        if let Some((l, c)) = n["id"].as_str().and_then(|i| labels.get(i)) {
+            n["name"] = json!(l);
+            n["category"] = json!(c);
+        }
+    }
+    Ok(t)
 }
 
 #[cfg(test)]
@@ -301,6 +357,10 @@ mod tests {
         let top = list(&d, false);
         assert_eq!(top["entries"].as_array().unwrap().len(), 1); // art; node_modules and .git skipped
         assert_eq!(list(&d, true)["entries"].as_array().unwrap().len(), 2);
+        let t = tree(&[("p".into(), "f0".into(), d.clone())], 50);
+        let ids: Vec<&str> = t.iter().map(|n| n["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["asset:p|f0|", "asset:p|f0|art", "asset:p|f0|art/chars", "asset:p|f0|art/chars/hero.png"]);
+        assert_eq!(t[3]["parent"], "asset:p|f0|art/chars");
         let (mut budget, mut n) = (100, (0, 0));
         count_images(&d, &mut budget, &mut n);
         assert_eq!(n, (1, 2));

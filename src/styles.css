@@ -655,3 +655,15 @@ body.phone .desk-only { display: none !important; }
 .add-pop .btn { justify-content: flex-start; text-align: left; }
 .world-assets { display: flex; flex-direction: column; }
 @media (max-width: 760px) { .assets { grid-template-columns: 1fr; } .assets-roots { position: static; } }
+
+/* --- navigation: five sections + section bar (owner 2026-12-02) --- */
+.bnav .sec-btn { padding: 8px 16px; font-size: 11px; letter-spacing: 0.26em; border-bottom: 2px solid transparent; }
+.bnav .sec-btn.on { color: var(--violet-glow); border-bottom-color: var(--violet); text-shadow: 0 0 12px rgba(167, 139, 250, 0.6); }
+.bnav .sec-btn:focus-visible { outline: 1px solid var(--violet); outline-offset: 2px; }
+.secbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: -6px 0 22px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--dim); }
+.crumbs button { all: unset; cursor: pointer; color: var(--muted); }
+.crumbs button:hover, .crumbs button:focus-visible { color: var(--violet-glow); }
+.crumbs b { color: var(--fg); font-weight: 400; }
+.subtabs.sec { margin: 0 0 0 auto; }
+@media (max-width: 760px) { .subtabs.sec { margin: 0; } .bnav .sec-btn { padding: 8px 9px; letter-spacing: 0.16em; } }

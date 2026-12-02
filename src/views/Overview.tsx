@@ -325,6 +325,12 @@ function GhostLink() {
 
 const WORLD_KEY = "pt-world";
 const INTEL_KEY = "pt-intel";
+/** "asset:<project>|<root>|<path>" → its parts (globe folder/file nodes). */
+const assetOf = (id: string) => {
+  if (!id.startsWith("asset:")) return null;
+  const [project, root, ...rest] = id.slice(6).split("|");
+  return { project, root, rel: rest.join("|") };
+};
 const shortName = (n: string) => n.match(/\((.+)\)/)?.[1] ?? n;
 
 /** The active world at a glance (owner 2026-12-01): what it holds, its team workspace, where to go next. */
@@ -440,6 +446,9 @@ export default function Overview() {
   const b = brief.data;
   const w = worldById(world);
   const inWorld = new Set(ps.map((p) => p.id));
+  // The world's linked folders and some of their artwork join the globe as small satellites (owner 2026-12-02).
+  const tree = useAsync(() => (PHONE || !ps.length ? Promise.resolve([] as Row[]) : api.assetsTree(ps.map((p) => String(p.id)))), [world, ps.length]);
+  const globe = useMemo(() => [...ps, ...(tree.data ?? []).map((n) => ({ ...n, workspace: ps.find((p) => p.id === n.project)?.workspace ?? "" }))], [ps, tree.data]);
 
   const workspaces = useMemo(() => {
     const m = new Map<string, Row[]>();
@@ -483,8 +492,15 @@ export default function Overview() {
           <div className="row" style={{ marginTop: "auto", gap: 10, color: "var(--dim)" }}><Barcode value={String(b?.since ?? "pt")} width={120} height={16} /><span className="label" style={{ fontSize: 8.5 }}>PT-WORLDS · {w.name}</span></div>
         </div>
         <Suspense fallback={<div className="sphere" />}>
-          {all.length > 0 && <Worlds world={world} setWorld={setWorld} projects={ps} counts={counts} links={graph.data?.links ?? []} selected={focusId} highlightWorkspace={cardWs}
-            onHover={(id) => { if (id) setFocusId(id); setMapWs(id ? ps.find((p) => p.id === id)?.workspace ?? null : null); }} onOpen={(id) => nav("projects", { id })} />}
+          {all.length > 0 && <Worlds world={world} setWorld={setWorld} projects={globe} counts={counts} links={graph.data?.links ?? []} selected={focusId} highlightWorkspace={cardWs}
+            onHover={(id) => { const pid = id && assetOf(id) ? assetOf(id)!.project : id; if (pid) setFocusId(pid); setMapWs(pid ? ps.find((p) => p.id === pid)?.workspace ?? null : null); }}
+            onOpen={(id) => {
+              const a = assetOf(id);
+              if (!a) return nav("projects", { id });
+              const n = (tree.data ?? []).find((x) => x.id === id);
+              const folder = n?.kind === "file" ? a.rel.split("/").slice(0, -1).join("/") : a.rel;
+              nav("projects", { id: a.project, tab: "assets", root: a.root, rel: folder, ...(n?.kind === "file" ? { file: a.rel.split("/").pop() } : {}) });
+            }} />}
         </Suspense>
         <div className="side">
           <WorldPanel world={world} projects={ps} teamWs={teamWs} onFocus={setFocusId} />

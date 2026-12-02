@@ -24,9 +24,6 @@ export default function Workspace() {
   if (projects.error) return <ErrBox error={projects.error} />;
   return (
     <div>
-      <div className="row" style={{ marginBottom: 14 }}>
-        <button className="btn sm" onClick={() => nav("overview")}>← Dashboard</button>
-      </div>
       <div className="wshero" style={glow}>
         <div className={`acard ${b.img ? "" : "gen"} on`} style={{ ...glow, flex: "0 0 200px", cursor: "default" }}>
           {b.img ? <img src={b.img} alt={ws} /> : <div className="title">{ws}</div>}
