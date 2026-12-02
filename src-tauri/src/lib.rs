@@ -18,6 +18,7 @@ mod team_files;
 mod team;
 mod util;
 mod vault_board;
+mod assets;
 
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -225,6 +226,15 @@ pub fn run() {
             vault_board::vault_note_open,
             vault_board::vault_board_targets,
             vault_board::vault_board_save,
+            assets::assets_get,
+            assets::assets_set,
+            assets::assets_list,
+            assets::assets_read,
+            assets::assets_open,
+            assets::assets_share,
+            assets::assets_overview,
+            hub_client::hub_media_edit,
+            hub_client::hub_media_export,
             commands::open_url,
             commands::get_settings,
             commands::save_settings,

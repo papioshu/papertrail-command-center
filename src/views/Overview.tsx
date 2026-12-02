@@ -3,6 +3,7 @@ import { api, PHONE, type Row } from "../api";
 import GhostButton from "../Ghost";
 import { ago, AgentChip, Barcode, brand, day, Empty, ErrBox, orderDiscoveries, ProjectActions, RadarOrderControl, sessionState, short, Spark, StatusBar, useAsync, useDragScroll, useNav, type RadarOrder } from "../ui";
 import { WORLDS, worldById, worldOf, type WorldId } from "../sphere/worldDefs";
+import { WorldAssets } from "./Assets";
 
 export const counts = (p: Row) => ({ done: p.done_tasks, active: p.active_tasks, pending: p.pending_tasks, blocked: p.blocked_tasks, deferred: p.deferred_tasks });
 export const sumCounts = (ps: Row[]) => ps.reduce((a: Record<string, number>, p) => { for (const [k, v] of Object.entries(counts(p))) a[k] = (a[k] || 0) + (v as number); return a; }, {});
@@ -82,6 +83,7 @@ function Focus({ p, spark }: { p: Row | undefined; spark: number[] }) {
         <div><div className="label" style={{ fontSize: 8.5, marginBottom: 5 }}>Tasks by status</div><StatusBar counts={counts(p)} legend /></div>
         <div><div className="label" style={{ fontSize: 8.5, marginBottom: 3 }}>Recorded activity · 14 days</div><Spark values={spark} width={270} height={30} color={b.glow} /></div>
         {p.next_action && <div className="small muted clamp3">{String(p.next_action).replace(/^\*\*Next logical (action|task):\*\*\s*/, "")}</div>}
+        {!PHONE && <button className="btn sm ghost" style={{ alignSelf: "flex-start" }} onClick={() => nav("projects", { id: p.id, tab: "assets" })}>Folders & art →</button>}
         <ProjectActions p={p} compact />
       </div>
     </section>
@@ -346,6 +348,7 @@ function WorldPanel({ world, projects, teamWs, onFocus }: { world: WorldId; proj
           ))}
           {!recent.length && <span className="dim small">Nothing here yet.</span>}
         </div>
+        {!PHONE && <WorldAssets projects={projects} teamWs={teamWs} />}
         <div className="row wrap" style={{ gap: 6 }}>
           {teamWs.map((t) => <button key={t.id} className="btn sm primary" onClick={() => nav("team", { open: t.id })} title="Open the shared team workspace">Team · {t.name}</button>)}
           {world !== "main" && local.map((ws) => <button key={ws} className="btn sm" onClick={() => nav("workspace", { ws })}>{ws}</button>)}

@@ -192,7 +192,17 @@ export const api = {
   hubAdmin: (workspace: string, action: string, body?: Row) => call<Row>("hub_admin", { workspace, action, body }),
   hubLinkPreview: (project: string) => call<Row>("hub_link_preview", { project }),
   hubLink: (project: string, workspace: string, doImport: boolean) => call<Row>("hub_link", { project, workspace, import: doImport }),
-  hubUpload: (workspace: string, projectId: string, name: string, caption: string, folder: string, data: string, board?: string) => call<string>("hub_upload", { workspace, projectId, name, caption, folder, data, board }),
+  hubUpload: (workspace: string, projectId: string, name: string, caption: string, folder: string, data: string, board?: string, tags?: string[], variantOf?: string) => call<string>("hub_upload", { workspace, projectId, name, caption, folder, data, board, tags, variantOf }),
+  hubMediaExport: (workspace: string, ids: string[], label: string) => call<{ dir: string; count: number }>("hub_media_export", { workspace, ids, label }),
+  hubMediaEdit: (workspace: string, recordId: string, edit: { caption?: string; folder?: string; tags?: string[] }) => call<void>("hub_media_edit", { workspace, recordId, ...edit }),
+  // Project folders & art (D065): PC only; the phone and web board never see local folders.
+  assetsGet: (project: string) => call<Row>("assets_get", { project }),
+  assetsSet: (project: string, site: string, folders: Row[]) => call<void>("assets_set", { project, site, folders }),
+  assetsList: (project: string, root: string, rel: string, all = false) => call<Row>("assets_list", { project, root, rel, all }),
+  assetsRead: (project: string, root: string, rel: string) => call<string>("assets_read", { project, root, rel }),
+  assetsOpen: (project: string, root: string, rel: string) => call<void>("assets_open", { project, root, rel }),
+  assetsShare: (project: string, root: string, rel: string, workspace: string, hubProject: string, folder: string, tags: string[]) => call<string>("assets_share", { project, root, rel, workspace, hubProject, folder, tags }),
+  assetsOverview: (projects: string[]) => call<Row[]>("assets_overview", { projects }),
   hubSetVaultMedia: (on: boolean) => call<void>("hub_set_vault_media", { on }),
   /** Media: pass the file name, get a data: URL. Snapshot: no name, get its JSON. */
   hubFile: (workspace: string, recordId: string, name?: string) => call<unknown>("hub_file", { workspace, recordId, name }),

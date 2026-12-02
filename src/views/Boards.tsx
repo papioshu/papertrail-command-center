@@ -23,10 +23,10 @@ function Thumb({ ws, media }: { ws: string; media?: Row }) {
   return url ? <img className="board-thumb" src={url} alt="" /> : null;
 }
 
-export default function Boards({ ws, wsName = "", b, project, me, onErr, reload }: { ws: string; wsName?: string; b: Row; project: string; me: string; onErr: (e: string) => void; reload: () => void }) {
+export default function Boards({ ws, wsName = "", b, project, me, onErr, reload, place, onPlaced }: { ws: string; wsName?: string; b: Row; project: string; me: string; onErr: (e: string) => void; reload: () => void; place?: { board: string; media: string } | null; onPlaced?: () => void }) {
   const boards: Row[] = (b.records ?? []).filter((r: Row) => r.kind === "board" && (!project || r.project_id === project));
   const projects: Row[] = b.projects ?? [];
-  const [openId, setOpenId] = useState("");
+  const [openId, setOpenId] = useState(place?.board ?? "");
   const [name, setName] = useState("");
   const [bg, setBg] = useState<keyof typeof BG>("grid");
   const [target, setTarget] = useState("");
@@ -40,7 +40,8 @@ export default function Boards({ ws, wsName = "", b, project, me, onErr, reload 
   if (opened) {
     return (
       <Suspense fallback={<div className="board-shell" />}>
-        <BoardCanvas ws={ws} wsName={wsName} board={opened} b={b} me={me} canDraw={editor} onBack={() => setOpenId("")} onErr={onErr} reload={reload} />
+        <BoardCanvas ws={ws} wsName={wsName} board={opened} b={b} me={me} canDraw={editor} onBack={() => setOpenId("")} onErr={onErr} reload={reload}
+          placeMedia={place && place.board === opened.id ? place.media : undefined} onPlaced={onPlaced} />
       </Suspense>
     );
   }

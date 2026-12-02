@@ -2,6 +2,7 @@ import ProjectFiles from "./ProjectFiles";
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { api, type Row } from "../api";
 import { ago, AgentChip, brand, Card, Empty, ErrBox, Modal, StatusBar, useAsync, useNav } from "../ui";
+import { fmtBytes, LazyThumb } from "./thumbs";
 import Boards from "./Boards";
 
 /** Shared team workspaces on the self-hosted hub (D030–D035). Cards → a workspace page with its projects, tasks
@@ -17,7 +18,6 @@ const COLS = [
 const RANK: Record<string, number> = { owner: 0, admin: 1, editor: 2, contributor: 3, viewer: 4 };
 const can = (role: string, need: string) => (RANK[role] ?? 9) <= RANK[need];
 const glowStyle = (glow: string) => ({ ["--glow" as string]: glow }) as CSSProperties;
-const fmtBytes = (n: number) => (n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n > 1e3 ? `${Math.round(n / 1e3)} KB` : `${n} B`);
 const taskCounts = (tasks: Row[]) => {
   const c: Record<string, number> = { done: 0, active: 0, pending: 0, blocked: 0 };
   for (const t of tasks) { const s = t.fields?.status ?? "todo"; c[s === "doing" ? "active" : s === "todo" ? "pending" : s] = (c[s === "doing" ? "active" : s === "todo" ? "pending" : s] ?? 0) + 1; }
@@ -593,66 +593,178 @@ function Tasks({ ws, b, project, local, me, onErr, reload }: { ws: string; b: Ro
 
 /* ---------- media ---------- */
 
-function Thumb({ ws, r }: { ws: string; r: Row }) {
+const PREVIEWABLE = /\.(png|jpe?g|gif|webp|svg)$/i;
+const typeWord = (n: string) => (/\.psd$/i.test(n) ? "PSD (Photoshop)" : /\.pdf$/i.test(n) ? "PDF" : /\.(mp4|webm|mov)$/i.test(n) ? "Video" : /\.(mp3|wav|ogg)$/i.test(n) ? "Audio" : /\.excalidraw$/i.test(n) ? "Board file" : (n.split(".").pop() ?? "file").toUpperCase());
+async function sha256(f: File) {
+  const h = new Uint8Array(await crypto.subtle.digest("SHA-256", await f.arrayBuffer()));
+  return [...h].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+const readData = (f: File) => new Promise<string>((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result)); r.onerror = () => no(new Error(`Couldn't read ${f.name}.`)); r.readAsDataURL(f); });
+
+function Thumb({ ws, r, onOpen }: { ws: string; r: Row; onOpen: () => void }) {
   const name = String(r.fields?.name ?? "file");
-  const src = useAsync(() => api.hubFile(ws, r.id, name) as Promise<string>, [ws, r.id]);
-  const kind = /\.(png|jpe?g|gif|webp|svg)$/i.test(name) ? "img" : /\.(mp4|webm)$/i.test(name) ? "video" : "file";
+  const tags: string[] = r.fields?.tags ?? [];
   return (
-    <div className="card" style={{ padding: 8 }}>
-      <div style={{ height: 150, display: "grid", placeItems: "center", background: "rgba(0,0,0,.25)", borderRadius: 6, overflow: "hidden" }}>
-        {src.error ? <span className="dim small">{src.error}</span> : !src.data ? <span className="dim small">loading…</span>
-          : kind === "img" ? <img src={src.data} alt={name} style={{ maxWidth: "100%", maxHeight: 150, objectFit: "contain" }} />
-          : kind === "video" ? <video src={src.data} controls style={{ maxWidth: "100%", maxHeight: 150 }} />
-          : <a className="btn sm" href={src.data} download={name}>Download</a>}
-      </div>
-      <div className="small" style={{ marginTop: 6, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={name}>{name}</div>
-      <div className="dim small">{r.fields?.folder ? `${r.fields.folder} · ` : ""}{r.fields?.caption ? `${r.fields.caption} · ` : ""}{fmtBytes(Number(r.fields?.size ?? 0))} · {ago(r.updated_at)}</div>
-    </div>
+    <button className="card asset-card" onClick={onOpen} title={name}>
+      {PREVIEWABLE.test(name)
+        ? <LazyThumb k={`hub|${r.id}`} load={() => api.hubFile(ws, r.id, name) as Promise<string>} alt={name} h={150} />
+        : <div className="asset-thumb" style={{ height: 150 }}><span className="dim small">{typeWord(name)} · no preview</span></div>}
+      <div className="small ellipsis" style={{ marginTop: 6, fontWeight: 600 }}>{name}</div>
+      <div className="dim small ellipsis">{r.fields?.folder ? `${r.fields.folder} · ` : ""}{fmtBytes(Number(r.fields?.size ?? 0))} · {ago(r.updated_at)}{r.fields?.variant_of ? " · new version" : ""}</div>
+      {tags.length > 0 && <div className="row wrap" style={{ gap: 3, marginTop: 4 }}>{tags.slice(0, 4).map((t) => <span key={t} className="chip tag">#{t}</span>)}</div>}
+    </button>
   );
 }
 
-function Media({ ws, b, project, onErr, reload }: { ws: string; b: Row; project: string; onErr: (e: string) => void; reload: () => void }) {
-  const items: Row[] = (b.records ?? []).filter((r: Row) => r.kind === "media" && (!project || r.project_id === project));
-  const [busy, setBusy] = useState(false);
+/** Workspace media = the asset library (D065): many files at once or dropped in, original resolution, duplicates
+ *  caught by fingerprint, folders + tags + search, a preview with provenance and versions, placing on a board,
+ *  export of what's shown. Uploads need contributor or better (the hub checks again). */
+function Media({ ws, wsName, b, project, me, add, onErr, reload, onPlace }: { ws: string; wsName: string; b: Row; project: string; me: string; add?: boolean; onErr: (e: string) => void; reload: () => void; onPlace: (board: string, media: string) => void }) {
+  const all: Row[] = (b.records ?? []).filter((r: Row) => r.kind === "media");
+  const [q, setQ] = useState("");
+  const [inFolder, setInFolder] = useState<string | null>(null);
+  const [boardFiles, setBoardFiles] = useState(false);
+  const [busy, setBusy] = useState("");
   const [caption, setCaption] = useState("");
   const [folder, setFolder] = useState("");
-  // Optional project (D059): "No project" files it under the workspace's built-in General project.
+  const [tags, setTags] = useState("");
+  const [drag, setDrag] = useState(false);
+  const [open, setOpen] = useState<Row | null>(null);
+  const [note, setNote] = useState("");
   const projects: Row[] = b.projects ?? [];
   const general = projects.find((p) => p.name === "General")?.id ?? "";
   const [pick, setPick] = useState("");
   const target = pick || project || general || projects[0]?.id || "";
-  const folders = [...new Set(items.map((r) => r.fields?.folder).filter(Boolean))] as string[];
-  const upload = (file: File | undefined) => {
-    if (!file || !target) return;
-    if (file.size > 25 * 1024 * 1024) return onErr("Files can be at most 25 MB.");
-    setBusy(true);
-    const rd = new FileReader();
-    rd.onload = () => api.hubUpload(ws, target, file.name, caption, folder, String(rd.result)).then(() => { setCaption(""); reload(); }, (e) => onErr(String(e))).finally(() => setBusy(false));
-    rd.onerror = () => { setBusy(false); onErr("Couldn't read that file."); };
-    rd.readAsDataURL(file);
+  const scoped = all.filter((r) => !project || r.project_id === project);
+  const folders = [...new Set(scoped.map((r) => String(r.fields?.folder ?? "")).filter(Boolean))].sort();
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const items = scoped.filter((r) => {
+    const f = r.fields ?? {};
+    if (inFolder !== null && String(f.folder ?? "") !== inFolder) return false;
+    if (!boardFiles && inFolder !== "Boards" && f.board) return false; // board exports live with their board
+    const hay = [f.name, f.caption, f.folder, f.source, ...(f.tags ?? [])].join(" ").toLowerCase();
+    return words.every((w) => hay.includes(w.replace(/^#/, "")));
+  });
+  const hidden = scoped.filter((r) => r.fields?.board).length;
+  const tagList = tags.split(/[,\s]+/).filter(Boolean);
+
+  const upload = async (list: File[], variantOf?: string) => {
+    if (!list.length || !target) return;
+    const known = new Map(all.map((r) => [String(r.fields?.sha256 ?? ""), String(r.fields?.name ?? "")]));
+    const skipped: string[] = [];
+    let done = 0;
+    for (const f of list) {
+      if (f.size > 25 * 1024 * 1024) { skipped.push(`${f.name} (over 25 MB)`); continue; }
+      setBusy(`Uploading ${done + 1} of ${list.length}…`);
+      try {
+        const sha = await sha256(f);
+        if (known.has(sha)) { skipped.push(`${f.name} (already here as ${known.get(sha)})`); continue; }
+        await api.hubUpload(ws, variantOf ? String(open?.project_id ?? target) : target, f.name, caption, folder, await readData(f), undefined, tagList, variantOf);
+        known.set(sha, f.name);
+        done++;
+      } catch (e) { skipped.push(`${f.name}: ${String(e)}`); }
+    }
+    setBusy("");
+    setNote(`${done} uploaded${skipped.length ? `; skipped ${skipped.join("; ")}` : ""}.`);
+    if (done) { setCaption(""); reload(); }
   };
+  const exportShown = () => api.hubMediaExport(ws, items.map((r) => String(r.id)), `${wsName}${inFolder ? ` ${inFolder}` : ""}`).then((r) => setNote(`Exported ${r.count} files to ${r.dir}`), (e) => onErr(String(e)));
+  const contributor = can(b.role, "contributor");
+
   return (
-    <div className="col" style={{ gap: 12 }}>
-      {can(b.role, "contributor") && target && (
-        <div className="row wrap" style={{ gap: 8, alignItems: "center" }}>
-          <select className="input" value={target} onChange={(e) => setPick(e.target.value)} aria-label="Project (optional)">
-            {general && <option value={general}>No project (General)</option>}
-            {projects.filter((p) => p.id !== general).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select>
-          <input className="input" list="media-folders" placeholder="Folder (e.g. Renders)" value={folder} onChange={(e) => setFolder(e.target.value)} aria-label="Folder" />
-          <datalist id="media-folders">{folders.map((f) => <option key={f} value={f} />)}</datalist>
-          <input className="input" placeholder="Caption (optional)" value={caption} onChange={(e) => setCaption(e.target.value)} aria-label="Caption" />
-          <label className="btn sm primary" style={{ cursor: busy ? "wait" : "pointer" }}>{busy ? "Uploading…" : "Upload"}
-            <input type="file" hidden disabled={busy} onChange={(e) => upload(e.target.files?.[0])} /></label>
-          <span className="dim small">Images, video, audio, PDFs, up to 25 MB. The hub needs to be reachable.</span>
+    <div className={`col media-lib ${drag ? "drag" : ""}`} style={{ gap: 12 }}
+      onDragOver={(e) => { if (contributor && e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDrag(true); } }}
+      onDragLeave={(e) => e.currentTarget === e.target && setDrag(false)}
+      onDrop={(e) => { if (!contributor) return; e.preventDefault(); setDrag(false); upload([...e.dataTransfer.files]); }}>
+      {contributor && target && (
+        <div className={`card media-add ${add ? "glow" : ""}`} style={{ padding: 12 }}>
+          <div className="row wrap" style={{ gap: 8, alignItems: "center" }}>
+            <b className="small">Add artwork</b>
+            <select className="input" value={target} onChange={(e) => setPick(e.target.value)} aria-label="Project (optional)">
+              {general && <option value={general}>No project (General)</option>}
+              {projects.filter((p) => p.id !== general).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+            <input className="input" list="media-folders" placeholder="Folder (e.g. Characters)" value={folder} onChange={(e) => setFolder(e.target.value)} aria-label="Folder" />
+            <datalist id="media-folders">{folders.map((f) => <option key={f} value={f} />)}</datalist>
+            <input className="input" placeholder="Tags, e.g. bmbhd concept" value={tags} onChange={(e) => setTags(e.target.value)} aria-label="Tags" />
+            <input className="input" placeholder="Caption (optional)" value={caption} onChange={(e) => setCaption(e.target.value)} aria-label="Caption" />
+            <label className="btn sm primary" style={{ cursor: busy ? "wait" : "pointer" }}>{busy || "Choose files"}
+              <input type="file" multiple hidden disabled={!!busy} onChange={(e) => { upload([...(e.target.files ?? [])]); e.target.value = ""; }} /></label>
+          </div>
+          <div className="dim small" style={{ marginTop: 6 }}>Or drop files anywhere here. Kept at original resolution, up to 25 MB each; the same file twice is skipped. PNG, JPEG, WebP, GIF and SVG preview; PSD, PDF, video and others are stored with a download.</div>
         </div>
       )}
-      {!items.length ? <Empty>No media here yet.</Empty> : (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: 12 }}>
-          {items.map((r) => <Thumb key={r.id} ws={ws} r={r} />)}
-        </div>
+      <div className="row wrap" style={{ gap: 6, alignItems: "center" }}>
+        <input className="input" placeholder="Search name, tag, folder, caption" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search media" style={{ minWidth: 220 }} />
+        <button className={`btn sm ghost ${inFolder === null ? "on" : ""}`} onClick={() => setInFolder(null)}>All</button>
+        {folders.map((f) => <button key={f} className={`btn sm ghost ${inFolder === f ? "on" : ""}`} onClick={() => setInFolder(f)}>{f}</button>)}
+        <span style={{ flex: 1 }} />
+        {hidden > 0 && inFolder !== "Boards" && <label className="small dim row" style={{ gap: 4 }}><input type="checkbox" checked={boardFiles} onChange={(e) => setBoardFiles(e.target.checked)} /> Board saves ({hidden})</label>}
+        {items.length > 0 && <button className="btn sm" onClick={exportShown} title="Copies the files shown here into a new folder in Downloads">Export {items.length}</button>}
+      </div>
+      {note && <div className="small dim">{note}</div>}
+      {!items.length ? <Empty>{!scoped.length ? "No media here yet." : q || inFolder !== null ? "Nothing matches." : "No artwork yet, only board saves (tick Board saves to see them). Add artwork above."}</Empty> : (
+        <div className="asset-grid wide">{items.map((r) => <Thumb key={r.id} ws={ws} r={r} onOpen={() => setOpen(r)} />)}</div>
       )}
+      {open && <MediaPreview ws={ws} b={b} r={all.find((x) => x.id === open.id) ?? open} all={all} me={me} onClose={() => setOpen(null)} onOpen={setOpen} onErr={onErr} reload={reload}
+        onVersion={(f) => upload([f], String(open.id))} onPlace={onPlace} />}
     </div>
+  );
+}
+
+function MediaPreview({ ws, b, r, all, me, onClose, onOpen, onErr, reload, onVersion, onPlace }: { ws: string; b: Row; r: Row; all: Row[]; me: string; onClose: () => void; onOpen: (r: Row) => void; onErr: (e: string) => void; reload: () => void; onVersion: (f: File) => void; onPlace: (board: string, media: string) => void }) {
+  const f = r.fields ?? {};
+  const name = String(f.name ?? "file");
+  const img = PREVIEWABLE.test(name);
+  const src = useAsync(() => api.hubFile(ws, r.id, name) as Promise<string>, [ws, r.id]);
+  const members: Row[] = b.members ?? [];
+  const who = (id?: string) => members.find((m) => m.user_id === id)?.name ?? "someone";
+  const editable = can(b.role, "editor") || (can(b.role, "contributor") && r.created_by === me);
+  const [tags, setTags] = useState((f.tags ?? []).join(" "));
+  const [folder, setFolder] = useState(String(f.folder ?? ""));
+  const [caption, setCaption] = useState(String(f.caption ?? ""));
+  const boards: Row[] = (b.records ?? []).filter((x: Row) => x.kind === "board");
+  const [boardId, setBoardId] = useState(boards.find((x) => x.project_id === r.project_id)?.id ?? boards[0]?.id ?? "");
+  const original = f.variant_of ? all.find((x) => x.id === f.variant_of) : undefined;
+  const versions = all.filter((x) => x.fields?.variant_of === r.id);
+  const save = () => api.hubMediaEdit(ws, r.id, { tags: tags.split(/[,\s]+/).filter(Boolean), folder, caption }).then(reload, (e) => onErr(String(e)));
+  return (
+    <Modal title={name} onClose={onClose} foot={
+      <div className="row wrap" style={{ gap: 8 }}>
+        {src.data && <a className="btn sm" href={src.data} download={name}>Download original</a>}
+        {can(b.role, "contributor") && <label className="btn sm" style={{ cursor: "pointer" }} title="Upload a newer version; both are kept">New version…<input type="file" hidden onChange={(e) => { const x = e.target.files?.[0]; if (x) onVersion(x); e.target.value = ""; }} /></label>}
+        {img && can(b.role, "contributor") && boards.length > 0 && (
+          <span className="row" style={{ gap: 4 }}>
+            <select className="input" value={boardId} onChange={(e) => setBoardId(e.target.value)} aria-label="Board">{boards.map((x) => <option key={x.id} value={x.id}>{x.fields?.title}</option>)}</select>
+            <button className="btn sm primary" disabled={!boardId} onClick={() => onPlace(boardId, r.id)}>Place on board</button>
+          </span>
+        )}
+      </div>}>
+      <div className="asset-preview">
+        {src.error ? <ErrBox error={src.error} /> : !src.data ? <div className="skeleton" />
+          : img ? <img src={src.data} alt={name} />
+          : /\.(mp4|webm)$/i.test(name) ? <video src={src.data} controls />
+          : <div className="dim">{typeWord(name)}: no preview in the app. Download the original to open it.</div>}
+      </div>
+      <div className="meta-grid small" style={{ marginTop: 10 }}>
+        <span className="dim">Size</span><span>{fmtBytes(Number(f.size ?? 0))}</span>
+        <span className="dim">Added</span><span>{who(r.created_by)} · {ago(r.updated_at)}</span>
+        <span className="dim">Project</span><span>{(b.projects ?? []).find((p: Row) => p.id === r.project_id)?.name ?? "?"}</span>
+        {f.source && <><span className="dim">Source</span><span>{f.source}</span></>}
+        <span className="dim">Fingerprint</span><span className="mono">{String(f.sha256 ?? "").slice(0, 16)}</span>
+        {original && <><span className="dim">Version of</span><span><button className="crumb" onClick={() => onOpen(original)}>{original.fields?.name}</button></span></>}
+        {versions.length > 0 && <><span className="dim">Newer versions</span><span>{versions.map((v) => <button key={v.id} className="crumb" onClick={() => onOpen(v)}>{v.fields?.name}</button>)}</span></>}
+      </div>
+      {editable ? (
+        <div className="row wrap" style={{ gap: 6, marginTop: 10 }}>
+          <input className="input" placeholder="Tags" value={tags} onChange={(e) => setTags(e.target.value)} aria-label="Tags" />
+          <input className="input" placeholder="Folder" value={folder} onChange={(e) => setFolder(e.target.value)} aria-label="Folder" />
+          <input className="input" style={{ flex: 1 }} placeholder="Caption" value={caption} onChange={(e) => setCaption(e.target.value)} aria-label="Caption" />
+          <button className="btn sm" onClick={save}>Save details</button>
+        </div>
+      ) : (f.tags ?? []).length > 0 && <div className="row wrap" style={{ gap: 3, marginTop: 8 }}>{(f.tags as string[]).map((t) => <span key={t} className="chip tag">#{t}</span>)}</div>}
+      {f.caption && !editable && <div className="small" style={{ marginTop: 8 }}>{f.caption}</div>}
+    </Modal>
   );
 }
 
@@ -1001,10 +1113,11 @@ function Conflicts({ ws, list, reload, onErr }: { ws: string; list: Row[]; reloa
 const TABS = ["overview", "tasks", "boards", "media", "map", "files", "chats", "admin"] as const;
 type Tab = (typeof TABS)[number];
 
-function WorkspacePage({ w, me, onBack, onErr }: { w: Row; me: string; onBack: () => void; onErr: (e: string) => void }) {
+function WorkspacePage({ w, me, onBack, onErr, initialTab, add }: { w: Row; me: string; onBack: () => void; onErr: (e: string) => void; initialTab?: string; add?: boolean }) {
   const board = useAsync(() => api.hubBoard(w.id), [w.id], ["hub-changed"]);
   const [project, setProject] = useState("");
-  const [tab, setTab] = useState<Tab>("overview");
+  const [tab, setTab] = useState<Tab>(() => ((TABS as readonly string[]).includes(initialTab ?? "") ? initialTab as Tab : "overview"));
+  const [place, setPlace] = useState<{ board: string; media: string } | null>(null); // media preview → "Place on board"
   const b = board.data;
   const br = brand(w.name);
   if (board.error) return <ErrBox error={board.error} />;
@@ -1046,8 +1159,8 @@ function WorkspacePage({ w, me, onBack, onErr }: { w: Row; me: string; onBack: (
           </div>
         ) : <Empty>{can(b.role, "admin") ? "No shared projects yet. Open ADMIN to create one or share a project from this PC." : "No shared projects you can see yet."}</Empty>)}
         {tab === "tasks" && <Tasks ws={w.id} b={b} project={project} local={local} me={me} onErr={onErr} reload={board.reload} />}
-        {tab === "boards" && <Boards ws={w.id} wsName={String(w.name ?? "")} b={b} project={project} me={me} onErr={onErr} reload={board.reload} />}
-        {tab === "media" && <Media ws={w.id} b={b} project={project} onErr={onErr} reload={board.reload} />}
+        {tab === "boards" && <Boards ws={w.id} wsName={String(w.name ?? "")} b={b} project={project} me={me} onErr={onErr} reload={board.reload} place={place} onPlaced={() => setPlace(null)} />}
+        {tab === "media" && <Media ws={w.id} wsName={String(w.name ?? "")} b={b} project={project} me={me} add={add} onErr={onErr} reload={board.reload} onPlace={(bd, m) => { setPlace({ board: bd, media: m }); setTab("boards"); }} />}
         {(tab === "map" || tab === "files") && <Structure key={project + tab} ws={w.id} b={b} project={project} glow={br.glow} mode={tab} local={local} me={me} onErr={onErr} reload={board.reload} />}
         {tab === "chats" && (project ? <LocalChats local={local} /> : <Empty>Pick a project above to see its chats from this PC.</Empty>)}
         {tab === "admin" && <Admin ws={w.id} b={b} me={me} reload={board.reload} onErr={onErr} />}
@@ -1161,7 +1274,8 @@ export default function Team() {
           <LinkBox link={device.link} qr={device.qr_svg} note="Scan with your iPhone or iPad camera, or open the link on another PC (TEAM › paste it). Works once, for 15 minutes. Tailscale must be on there too." />
         </Modal>
       )}
-      {current && s && <WorkspacePage key={current.id} w={current} me={s.user_id ?? ""} onBack={() => setOpen(null)} onErr={setErr} />}
+      {current && s && <WorkspacePage key={current.id} w={current} me={s.user_id ?? ""} onBack={() => setOpen(null)} onErr={setErr}
+        initialTab={current.id === params.open ? params.tab : undefined} add={current.id === params.open && !!params.add} />}
     </div>
   );
 }

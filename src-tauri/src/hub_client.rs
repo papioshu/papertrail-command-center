@@ -1092,6 +1092,12 @@ impl Client {
         self.edit(ws, "create", kind, None, project, &Value::Object(f))
     }
 
+    /// The name of a live media record in this workspace with exactly these bytes (duplicate check), if any.
+    pub fn media_by_sha(&self, ws: &str, sha: &str) -> Option<String> {
+        let c = self.open_ws(ws).ok()?;
+        c.query_row("SELECT json_extract(fields, '$.name') FROM records WHERE kind = 'media' AND deleted = 0 AND json_extract(fields, '$.sha256') = ?1 LIMIT 1", [sha], |r| r.get(0)).ok()
+    }
+
     /// A media or snapshot file: from this PC's cache if it still matches its hash, else downloaded and cached.
     pub fn file(&self, ws: &str, record_id: &str) -> R<Vec<u8>> {
         let c = self.open_ws(ws)?;
@@ -1587,7 +1593,67 @@ pub fn hub_link(st: State<AppState>, h: State<HubState>, project: String, worksp
     Ok(r)
 }
 
-fn mime(name: &str) -> &'static str {
+/// Tags as the hub accepts them: trimmed, lower-case, 1-40 characters, no repeats, at most 12.
+pub(crate) fn clean_tags(t: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for x in t {
+        let x: String = x.trim().trim_start_matches('#').to_lowercase().chars().filter(|c| !c.is_control()).take(40).collect();
+        if !x.is_empty() && !out.contains(&x) && out.len() < 12 {
+            out.push(x);
+        }
+    }
+    out
+}
+
+/// Export / backup: the chosen media files, byte for byte as uploaded, into a new folder in Downloads (sub-folders by
+/// media folder). Never overwrites: a name already there gets " (2)".
+#[tauri::command(async)]
+pub fn hub_media_export(h: State<HubState>, workspace: String, ids: Vec<String>, label: String) -> R<Value> {
+    let safe = |s: &str| safe_segment(s, "");
+    let base = crate::util::home().join("Downloads");
+    let stamp = chrono::Local::now().format("%Y-%m-%d %H%M").to_string();
+    let mut dir = base.join(format!("{} media {stamp}", safe(&label)));
+    for n in 2.. {
+        if !dir.exists() { break; }
+        dir = base.join(format!("{} media {stamp} ({n})", safe(&label)));
+    }
+    std::fs::create_dir_all(&dir).map_err(e)?;
+    let board = h.client.board(&workspace)?;
+    let recs = board["records"].as_array().cloned().unwrap_or_default();
+    let mut count = 0;
+    for id in ids.iter().take(5000) {
+        let Some(r) = recs.iter().find(|r| r["id"] == json!(id) && r["kind"] == "media") else { continue };
+        let name = safe(r["fields"]["name"].as_str().unwrap_or(""));
+        if name.is_empty() { continue; }
+        let d = match r["fields"]["folder"].as_str().map(safe).filter(|s| !s.is_empty()) { Some(f) => dir.join(f), None => dir.clone() };
+        std::fs::create_dir_all(&d).map_err(e)?;
+        let bytes = h.client.file(&workspace, id)?;
+        let (stem, ext) = match name.rfind('.') { Some(i) if i > 0 => (&name[..i], &name[i..]), _ => (name.as_str(), "") };
+        let mut p = d.join(&name);
+        for k in 2.. {
+            if !p.exists() { break; }
+            p = d.join(format!("{stem} ({k}){ext}"));
+        }
+        std::fs::write(&p, bytes).map_err(e)?;
+        count += 1;
+    }
+    let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+    Ok(json!({ "dir": dir.display().to_string(), "count": count }))
+}
+
+/// Media record fields an uploader may change after upload (the file itself never changes).
+#[tauri::command(async)]
+pub fn hub_media_edit(h: State<HubState>, workspace: String, record_id: String, caption: Option<String>, folder: Option<String>, tags: Option<Vec<String>>) -> R<()> {
+    let mut f = json!({});
+    if let Some(c) = caption { f["caption"] = json!(c.trim().chars().take(1000).collect::<String>()); }
+    if let Some(d) = folder { f["folder"] = json!(d.trim().chars().take(80).collect::<String>()); }
+    if let Some(t) = tags { f["tags"] = json!(clean_tags(t)); }
+    h.client.edit(&workspace, "update", "media", Some(&record_id), "", &f)?;
+    h.wake();
+    Ok(())
+}
+
+pub(crate) fn mime(name: &str) -> &'static str {
     match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
@@ -1603,8 +1669,11 @@ fn mime(name: &str) -> &'static str {
 }
 
 #[tauri::command(async)]
-pub fn hub_upload(h: State<HubState>, workspace: String, project_id: String, name: String, caption: Option<String>, folder: Option<String>, data: String, board: Option<String>) -> R<String> {
+pub fn hub_upload(h: State<HubState>, workspace: String, project_id: String, name: String, caption: Option<String>, folder: Option<String>, data: String, board: Option<String>, tags: Option<Vec<String>>, variant_of: Option<String>) -> R<String> {
     let bytes = b64_decode(&data)?;
+    if !crate::assets::content_ok(&name, &bytes) {
+        return Err(format!("{name}: its contents don't match its file type, so it wasn't uploaded."));
+    }
     let mut f = json!({ "name": name.chars().take(200).collect::<String>() });
     if let Some(d) = folder.map(|d| d.trim().to_string()).filter(|d| !d.is_empty()) {
         f["folder"] = json!(d.chars().take(80).collect::<String>());
@@ -1614,6 +1683,13 @@ pub fn hub_upload(h: State<HubState>, workspace: String, project_id: String, nam
     }
     if let Some(b) = board {
         f["board"] = json!(b);
+    }
+    let tags = clean_tags(tags.unwrap_or_default());
+    if !tags.is_empty() {
+        f["tags"] = json!(tags);
+    }
+    if let Some(v) = variant_of {
+        f["variant_of"] = json!(v);
     }
     let id = h.client.publish_file(&workspace, &project_id, "media", &bytes, f)?;
     h.wake();

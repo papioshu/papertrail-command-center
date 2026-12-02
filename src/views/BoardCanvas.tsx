@@ -14,6 +14,7 @@ import {
 import type { BinaryFileData, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import "@excalidraw/excalidraw/index.css";
 import { api, on, type Row } from "../api";
+import { LazyThumb } from "./thumbs";
 import { NOTE_LINK, notePath, patchEls, Roadmap, Storyboard, vaultNote } from "./BoardViews";
 
 /** One board's canvas (D044), loaded only when a board is opened. Every Excalidraw element is its own hub record
@@ -62,7 +63,7 @@ const stamp = () => new Date().toISOString().slice(0, 16).replace("T", " ").repl
 // "@Profit" in a comment notifies Profit (desktop); shown highlighted.
 const withMentions = (t: string) => t.split(/(@[\w.-]+)/).map((part, i) => (i % 2 ? <b key={i} className="mention">{part}</b> : part));
 
-export default function BoardCanvas({ ws, wsName = "", board, b, me, canDraw, onBack, onErr, reload }: { ws: string; wsName?: string; board: Row; b: Row; me: string; canDraw: boolean; onBack: () => void; onErr: (e: string) => void; reload: () => void }) {
+export default function BoardCanvas({ ws, wsName = "", board, b, me, canDraw, onBack, onErr, reload, placeMedia, onPlaced }: { ws: string; wsName?: string; board: Row; b: Row; me: string; canDraw: boolean; onBack: () => void; onErr: (e: string) => void; reload: () => void; placeMedia?: string; onPlaced?: () => void }) {
   const [xapi, setXapi] = useState<ExcalidrawImperativeAPI | null>(null);
   const [status, setStatus] = useState("");
   const [versionsOpen, setVersionsOpen] = useState(false);
@@ -211,6 +212,41 @@ export default function BoardCanvas({ ws, wsName = "", board, b, me, canDraw, on
     } as never]);
     xapi.updateScene({ elements: [...xapi.getSceneElementsIncludingDeleted(), ...els], appState: { selectedElementIds: { [els[0].id]: true } } as never, captureUpdate: CaptureUpdateAction.IMMEDIATELY });
   };
+
+  // Artwork from workspace media (D065): the element names the media record (its fileId), so it stays linked to the
+  // original file; its link ↗ downloads that original. Placed at the middle of the view, at most 420 px across.
+  const placeArt = useCallback(async (id: string) => {
+    if (!xapi) return;
+    try {
+      const name = mediaName(id);
+      const url = String(await api.hubFile(ws, id, name));
+      const d = await new Promise<{ w: number; h: number }>((ok) => { const im = new Image(); im.onload = () => ok({ w: im.naturalWidth || 300, h: im.naturalHeight || 300 }); im.onerror = () => ok({ w: 300, h: 300 }); im.src = url; });
+      const k = Math.min(1, 420 / Math.max(d.w, d.h));
+      files.current.add(id);
+      xapi.addFiles([{ id, dataURL: url, mimeType: mimeOf(name), created: Date.now() } as unknown as BinaryFileData]);
+      const st = xapi.getAppState();
+      const z = st.zoom.value;
+      const w = d.w * k, h = d.h * k;
+      const els = convertToExcalidrawElements([{ type: "image", x: -st.scrollX + st.width / 2 / z - w / 2, y: -st.scrollY + st.height / 2 / z - h / 2, width: w, height: h, fileId: id, link: DOC_LINK + id } as never]);
+      xapi.updateScene({ elements: [...xapi.getSceneElementsIncludingDeleted(), ...els], appState: { selectedElementIds: { [els[0].id]: true } } as never, captureUpdate: CaptureUpdateAction.IMMEDIATELY });
+      setStatus(`Placed ${name}`);
+    } catch (e) { fail(e); }
+  }, [xapi, ws, b.records, fail]); // eslint-disable-line react-hooks/exhaustive-deps
+  const placed = useRef(false);
+  useEffect(() => {
+    if (!xapi || !placeMedia || placed.current || !canDraw) return;
+    placed.current = true;
+    initial.current?.then(() => placeArt(placeMedia)).finally(() => onPlaced?.());
+  }, [xapi, placeMedia, canDraw, placeArt, onPlaced]);
+  const [addOpen, setAddOpen] = useState(false);
+  const [artOpen, setArtOpen] = useState(false);
+  const [artQ, setArtQ] = useState("");
+  const art = (b.records ?? []).filter((r: Row) => {
+    const f = r.fields ?? {};
+    if (r.kind !== "media" || f.board || !/\.(png|jpe?g|gif|webp|svg)$/i.test(String(f.name))) return false;
+    const hay = [f.name, f.folder, f.caption, ...(f.tags ?? [])].join(" ").toLowerCase();
+    return artQ.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w.replace(/^#/, "")));
+  }).slice(0, 150);
 
   // Save a version: a PNG (as seen, also the board's thumbnail) and the editable .excalidraw file, both saved into the
   // workspace's media under "Boards" and tagged with this board, so they survive a rename.
@@ -448,14 +484,41 @@ export default function BoardCanvas({ ws, wsName = "", board, b, me, canDraw, on
         {canDraw && <button className={`btn sm ${placing ? "primary" : ""}`} onClick={() => { setPlacing(!placing); setThread(null); }} title="Click a spot on the board to pin a comment there. @name notifies them.">{placing ? "Click the board…" : `💬 Comment${open ? ` (${open})` : ""}`}</button>}
         <button className={`btn sm ${side === "story" ? "primary" : ""}`} aria-pressed={side === "story"} onClick={() => setSide(side === "story" ? "" : "story")} title="Shots in order: each frame is a shot">🎬 Storyboard</button>
         <button className={`btn sm ${side === "road" ? "primary" : ""}`} aria-pressed={side === "road"} onClick={() => setSide(side === "road" ? "" : "road")} title="This project's tasks and milestones, linked to the board">🗺 Roadmap</button>
-        {canDraw && <button className="btn sm" onClick={addNote}>+ Note</button>}
-        {canDraw && <label className="btn sm" style={{ cursor: "pointer" }} title="PDF, Word, text or Markdown; or drop them on the board">+ Doc<input type="file" multiple accept=".pdf,.doc,.docx,.odt,.rtf,.pages,.md,.markdown,.txt" hidden onChange={(e) => { addDocs([...(e.target.files ?? [])]); e.target.value = ""; }} /></label>}
-        {canDraw && <label className="btn sm" style={{ cursor: "pointer" }}>Import<input type="file" accept=".excalidraw,application/json" hidden onChange={(e) => { importBoard(e.target.files?.[0]); e.target.value = ""; }} /></label>}
+        {/* One "Add" menu instead of four buttons (declutter 2026-12-02); every way of adding stays. */}
+        {canDraw && (
+          <span className="add-menu">
+            <button className={`btn sm ${addOpen ? "primary" : ""}`} aria-haspopup="menu" aria-expanded={addOpen} onClick={() => setAddOpen(!addOpen)}>＋ Add ▾</button>
+            {addOpen && (
+              <div className="add-pop card" role="menu">
+                <button role="menuitem" className="btn sm ghost" onClick={() => { setAddOpen(false); addNote(); }}>Note</button>
+                <button role="menuitem" className="btn sm ghost" onClick={() => { setAddOpen(false); setArtOpen(true); }}>Artwork from workspace media…</button>
+                <label role="menuitem" className="btn sm ghost" style={{ cursor: "pointer" }} title="PDF, Word, text or Markdown; or drop them on the board">Doc (PDF, Word, text)…<input type="file" multiple accept=".pdf,.doc,.docx,.odt,.rtf,.pages,.md,.markdown,.txt" hidden onChange={(e) => { addDocs([...(e.target.files ?? [])]); e.target.value = ""; setAddOpen(false); }} /></label>
+                <label role="menuitem" className="btn sm ghost" style={{ cursor: "pointer" }}>Import a board file…<input type="file" accept=".excalidraw,application/json" hidden onChange={(e) => { importBoard(e.target.files?.[0]); e.target.value = ""; setAddOpen(false); }} /></label>
+              </div>
+            )}
+          </span>
+        )}
         {canDraw && <button className="btn sm" onClick={() => setVersionsOpen(!versionsOpen)} aria-expanded={versionsOpen}>Versions{versions.length ? ` (${versions.length})` : ""}</button>}
         {targets && canDraw && <button className={`btn sm ${vaultOpen === "link" ? "primary" : ""}`} aria-expanded={vaultOpen === "link"} onClick={() => setVaultOpen(vaultOpen === "link" ? "" : "link")} title="Link a Book of Secrets note to the selected items">📓 Link note</button>}
         {targets && <button className={`btn sm ${vaultOpen === "save" ? "primary" : ""}`} aria-expanded={vaultOpen === "save"} onClick={openSave} title="Save this board (picture + note) into a project's Book of Secrets folder; you see the files first">📓 Save to vault</button>}
         {canDraw && <button className="btn sm primary" onClick={() => save()}>Save to workspace</button>}
       </div>
+      {artOpen && (
+        <div className="card board-versions">
+          <div className="row"><span className="small dim">Click artwork to place it in the middle of the view. It stays linked to the original file in workspace media.</span><span style={{ flex: 1 }} /><button className="btn sm ghost" onClick={() => setArtOpen(false)}>Close</button></div>
+          <input className="input" autoFocus placeholder="Search name, tag or folder" aria-label="Search workspace artwork" value={artQ} onChange={(e) => setArtQ(e.target.value)} />
+          {!art.length ? <div className="dim small">No images in this workspace's media{artQ ? " match" : " yet. Add artwork on the MEDIA tab"}.</div> : (
+            <div className="asset-grid" style={{ maxHeight: 300, overflow: "auto" }}>
+              {art.map((r: Row) => (
+                <button key={r.id} className="asset-tile" onClick={() => placeArt(String(r.id))} title={String(r.fields?.name)}>
+                  <LazyThumb k={`hub|${r.id}`} load={() => api.hubFile(ws, r.id, String(r.fields?.name)) as Promise<string>} alt={String(r.fields?.name)} h={90} />
+                  <span className="ellipsis small">{r.fields?.name}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       {vaultOpen === "link" && (
         <div className="card board-versions">
           <div className="small dim">Select items on the board, then pick a Book of Secrets note. Its link ↗ opens the note on a PC that has it.</div>

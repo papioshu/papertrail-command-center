@@ -385,6 +385,20 @@ fn media_upload_record_and_download_are_checked() {
     c.queue("update", "media", &id, &fx.p1, json!({ "sha256": store::hash_bytes(b"swap") }));
     c.sync();
     assert_eq!(c.rejected.len(), 2);
+    // Asset library fields (D065): tags, provenance, a new version of earlier media in this workspace only.
+    let v2 = c.create("media", &fx.p1, json!({ "sha256": sha, "name": "cover v2.png", "tags": ["bmbhd", "concept"], "source": "BOMBSQUAD › Art › cover.png", "variant_of": id }));
+    c.queue("update", "media", &id, &fx.p1, json!({ "tags": ["final"], "folder": "Characters" }));
+    c.sync();
+    assert_eq!((c.rejected.len(), c.field(&v2, "variant_of")), (2, json!(id.clone())));
+    assert_eq!(c.field(&id, "tags"), json!(["final"]));
+    for bad in [json!({ "tags": "x" }), json!({ "tags": [""] }), json!({ "tags": vec!["t"; 13] }), json!({ "variant_of": uuid() })] {
+        let mut f = json!({ "sha256": sha, "name": "bad.png" });
+        f.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+        c.create("media", &fx.p1, f);
+    }
+    c.queue("update", "media", &v2, &fx.p1, json!({ "variant_of": id }));
+    c.sync();
+    assert_eq!(c.rejected.len(), 7, "bad tags, unknown variant, and variant_of changed after create are refused");
     // A media record in p2 is invisible to the p1-scoped member, exactly like a missing one.
     assert_eq!(put("admin", &fx.p2, &sha, &png), 200);
     let mut a = Client::new(&fx, "admin");

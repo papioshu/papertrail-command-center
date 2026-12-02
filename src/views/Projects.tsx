@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
 import FolderMap from "./FolderMap";
 import { ActionBoard } from "./Actions";
 import { ChatCard } from "./Chat";
@@ -6,6 +6,8 @@ import { api, PHONE, type Row } from "../api";
 import {
   ago, AgentChip, Barcode, brand, Card, StatusBar, DataTable, DayChart, Empty, ErrBox, Modal, ProjectActions, RangePicker, rangeFor, sessionState, short, useAsync, useNav, type Col, type Range,
 } from "../ui";
+
+const ProjectAssets = lazy(() => import("./Assets"));
 
 const STATUS_ORDER = ["done", "active", "pending", "blocked", "deferred"];
 const STATUS_LABEL: Record<string, string> = { done: "Completed", active: "Active (NOW)", pending: "Pending", blocked: "Blocked", deferred: "Deferred" };
@@ -99,7 +101,7 @@ function EvidenceLink({ e }: { e: Row }) {
 }
 
 function Detail({ id }: { id: string }) {
-  const { nav, launch } = useNav();
+  const { nav, launch, params } = useNav();
   const d = useAsync(() => api.project(id), [id], ["projects-updated"]);
   const settings = useAsync(() => api.settings(), []);
   const [range, setRange] = useState<Range>(rangeFor("90d"));
@@ -109,7 +111,7 @@ function Detail({ id }: { id: string }) {
   const commits = useAsync(() => api.timeline({ project: id, kind: "commit", limit: 2000 }), [id], ["projects-updated"]);
   const docs = useAsync(() => api.timeline({ project: id, limit: 2000 }), [id], ["projects-updated"]);
   const chats = useAsync(() => api.chatProjects(), [], ["projects-updated"]);
-  const [tab, setTab] = useState("overview");
+  const [tab, setTab] = useState(() => (typeof params.tab === "string" ? params.tab : "overview"));
   const [pick, setPick] = useState<{ day?: string; ws?: string } | null>(null);
   const [session, setSession] = useState<Row | null>(null);
   const aliases: Row = settings.data?.workstream_aliases ?? {};
@@ -147,18 +149,19 @@ function Detail({ id }: { id: string }) {
   const TAB_GROUPS: [string, string[]][] = [
     ["Overview", ["overview", "activity"]],
     ["Work", ["tasks", "actions", "tasklist", "work"]],
-    ["Code & agents", ["commits", "files", "agentfiles", "sessions", "launches"]],
+    ["Files & art", ["assets", "files"]],
+    ["Code & agents", ["commits", "agentfiles", "sessions", "launches"]],
     ["Record", ["decisions", "log", "links", "reviews"]],
   ];
   const allTabs: [string, string, number | null][] = [
     ["overview", "Dossier", null], ["activity", "Activity", null], ["work", "Workstreams & agents", null],
-    ["actions", "Action items", null], ["tasks", "Task board", tasks.length], ["tasklist", "Task list", null], ["commits", "Commits", commits.data?.items.length ?? 0], ["files", "Files", files.length],
+    ["actions", "Action items", null], ["tasks", "Task board", tasks.length], ["tasklist", "Task list", null], ["commits", "Commits", commits.data?.items.length ?? 0], ["files", "Files", files.length], ["assets", "Folders & art", null],
     ["agentfiles", "Agent edits", agent_files.length], ["sessions", "Sessions", sessions.length],
     ["decisions", "Decisions", events.filter((e) => e.kind === "decision").length], ["log", "Log", events.filter((e) => e.kind === "log").length],
     ["links", "Related", links.length], ["reviews", "Review", reviews.length], ["launches", "Launches", launches.length],
   ];
   // Phone is read-only: no tabs whose job is to change things.
-  const tabs = PHONE ? allTabs.filter(([k]) => !["actions", "reviews", "launches"].includes(k)) : allTabs;
+  const tabs = PHONE ? allTabs.filter(([k]) => !["actions", "reviews", "launches", "assets"].includes(k)) : allTabs;
   const b = brand(p.workspace);
   const glow = { ["--glow" as string]: b.glow } as React.CSSProperties;
 
@@ -199,6 +202,7 @@ function Detail({ id }: { id: string }) {
           </div>
         );
       })()}
+      {tab === "assets" && <Suspense fallback={<div className="skeleton" />}><ProjectAssets project={id} initialRoot={typeof params.root === "string" ? params.root : undefined} /></Suspense>}
       {tab === "overview" && (
         <div className="col" style={{ gap: 22 }}>
         <ChatCard c={chats.data?.find((c) => c.id === id || String(c.temp_ids ?? "").split(",").includes(id)) ?? { id, name: p.name, workspace: p.workspace }} />
