@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { on, type Row } from "../api";
 import { brand, parentOf } from "../ui";
-import { faceAngles, layoutNodes, liveEngines, qualityTier, SphereEngine, type SphereLink, type SphereNode } from "./engine";
+import { faceAngles, layoutNodes, liveEngines, miniQuality, qualityTier, SphereEngine, type MiniScreen, type SphereLink, type SphereNode } from "./engine";
 import { WORLDS, type WorldStyle } from "./worldDefs";
 
 /* Interactive Book of Secrets sphere. Modes:
@@ -17,9 +17,25 @@ const hex = (h: string): [number, number, number] => {
 };
 const daysSince = (ts?: string | null) => (ts ? Math.max(0, (Date.now() - Date.parse(ts.length === 10 ? ts + "T12:00:00" : ts)) / 864e5) : 999);
 
-export default function Sphere({ projects, links, selected, highlightWorkspace, onHover, onOpen, look = WORLDS[0].style, onReady }: {
+/** A project's node: its brand identity, pulled toward the world's tint so the palette stays coherent. */
+const projectNode = (p: Row, look: WorldStyle, parent?: string): SphereNode => {
+  const g = hex(brand(p.workspace).glow), t = look.tint;
+  return { id: p.id, workspace: p.workspace, color: [g[0] * 0.6 + t[0] * 0.6, g[1] * 0.6 + t[1] * 0.6, g[2] * 0.6 + t[2] * 0.6], activityDays: daysSince(p.last_activity), weight: p.active_tasks || 0, parent };
+};
+
+/** A small orbiting world: its projects, drawn in its own look, never picked. */
+export type MiniRow = { id: string; projects: Row[]; style: WorldStyle };
+/** What the home screen's orbit asks of the sphere: bring a small world forward, hold the orbit under the pointer. */
+export type SphereCtl = { swap: (id: string, done: () => void) => boolean; hold: (id: string | null) => void };
+
+/* An engine being replaced keeps its last frame on screen until the next one has drawn its first frame, so a world
+   switch never shows an empty canvas. The fallback timer covers the case where no engine follows (leaving home). */
+const retired: { el: HTMLCanvasElement; e: SphereEngine; timer: number }[] = [];
+const dropRetired = () => { for (const r of retired.splice(0)) { clearTimeout(r.timer); r.e.dispose(); r.el.remove(); } };
+
+export default function Sphere({ projects, links, selected, highlightWorkspace, onHover, onOpen, look = WORLDS[0].style, onReady, worldId = "main", minis = [], onMinis, ctl }: {
   projects: Row[]; links: Row[]; selected: string | null; highlightWorkspace?: string | null; onHover: (id: string | null) => void; onOpen: (id: string) => void;
-  look?: WorldStyle; onReady?: () => void;
+  look?: WorldStyle; onReady?: () => void; worldId?: string; minis?: MiniRow[]; onMinis?: (s: MiniScreen[]) => void; ctl?: MutableRefObject<SphereCtl | null>;
 }) {
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const wrap = useRef<HTMLDivElement>(null);
@@ -39,11 +55,13 @@ export default function Sphere({ projects, links, selected, highlightWorkspace, 
       const c: [number, number, number] = f ? [t[0] * 0.55 + 0.5, t[1] * 0.55 + 0.5, t[2] * 0.55 + 0.5] : [t[0] * 0.95 + 0.08, t[1] * 0.95 + 0.08, t[2] * 0.95 + 0.12];
       return { id: p.id, workspace: p.workspace, color: c, activityDays: 999, weight: 0, parent: p.parent, scale: f ? 0.3 : top ? 0.62 : 0.44, spread: !f && top };
     }
-    const g = hex(brand(p.workspace).glow);
-    // brand identity, pulled toward the world's tint so the palette stays coherent
-    const t = look.tint;
-    return { id: p.id, workspace: p.workspace, color: [g[0] * 0.6 + t[0] * 0.6, g[1] * 0.6 + t[1] * 0.6, g[2] * 0.6 + t[2] * 0.6], activityDays: daysSince(p.last_activity), weight: p.active_tasks || 0, parent: parents.get(p.id) };
+    return projectNode(p, look, parents.get(p.id));
   }), [sig, look]);
+  const miniSig = minis.map((m) => m.id + ":" + m.projects.map((p) => `${p.id}:${p.workspace}:${Math.floor(daysSince(p.last_activity))}:${p.active_tasks}`).join(",")).join("|");
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const miniNodes = useMemo(() => minis.map((m) => { const par = parentOf(m.projects); return { id: m.id, style: m.style, nodes: m.projects.map((p) => projectNode(p, m.style, par.get(p.id))) }; }), [miniSig]);
+  const onMinisRef = useRef(onMinis);
+  onMinisRef.current = onMinis;
   const sLinks: SphereLink[] = useMemo(() => {
     const ids = new Set(projects.map((p) => p.id));
     const seen = new Set<string>();
@@ -68,21 +86,31 @@ export default function Sphere({ projects, links, selected, highlightWorkspace, 
     const handle = idle(() => {
       if (disposed || !canvas.current) return;
       try {
-        const e = new SphereEngine(canvas.current, nodes, sLinks, qualityTier(), look);
+        const q = qualityTier();
+        const e = new SphereEngine(canvas.current, nodes, sLinks, q, look);
+        e.setMinis(miniNodes, miniQuality(q));
         const renderer = e.rendererInfo();
         const software = /swiftshader|basic render|llvmpipe|software/i.test(renderer);
         e.reduced = reduced || software;
         let lastLabels = 0;
         // Labels track nodes at ~15 Hz: the revolve moves them < 1 px per frame, so this halves React work.
-        e.onFrame = () => { const now = performance.now(); if (now - lastLabels > 60 || !e.running) { lastLabels = now; setLabels(e.project()); } };
+        e.onFrame = () => {
+          onMinisRef.current?.(e.miniScreen());
+          if (e.swapping) return;
+          const now = performance.now();
+          if (now - lastLabels > 60 || !e.running) { lastLabels = now; setLabels(e.project()); }
+        };
         engine.current = e;
         const m: Mode = software || reduced ? "static" : "gpu";
         setMode(m);
         (window as any).__sphereStats = () => ({ mode: m, renderer, particles: e.particleCount, fps: e.fps, running: e.running, engines: liveEngines() });
         e.draw();
+        dropRetired(); // this engine's first frame is on screen: the one it replaces can go
+        transitioning.current = false;
         if (m === "gpu" && document.visibilityState === "visible" && document.hasFocus()) e.start();
         onReady?.();
       } catch (err) {
+        dropRetired();
         console.warn("sphere: falling back to SVG", err);
         setMode("svg");
         onReady?.();
@@ -91,12 +119,33 @@ export default function Sphere({ projects, links, selected, highlightWorkspace, 
     return () => {
       disposed = true;
       (window as any).cancelIdleCallback?.(handle);
-      engine.current?.dispose();
+      const e = engine.current;
       engine.current = null;
-      el.remove(); // a disposed (context-lost) canvas can never get WebGL again: each build owns a fresh one
       canvas.current = null;
+      // a disposed (context-lost) canvas can never get WebGL again: each build owns a fresh one
+      if (e) { e.stop(); e.onFrame = undefined; retired.push({ el, e, timer: window.setTimeout(dropRetired, 2000) }); }
+      else el.remove();
     };
-  }, [nodes, sLinks]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [nodes, sLinks, miniNodes]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!ctl) return;
+    ctl.current = {
+      swap: (id, done) => {
+        const e = engine.current;
+        if (!e || mode === "svg") return false;
+        transitioning.current = true;
+        setLabels([]);
+        e.miniHot = null;
+        e.holdOrbit = false;
+        const ok = e.swapTo(id, worldId, done);
+        if (!ok) transitioning.current = false;
+        return ok;
+      },
+      hold: (id) => { const e = engine.current; if (!e) return; e.holdOrbit = !!id; e.miniHot = id; if (!e.running) e.draw(); },
+    };
+    return () => { ctl.current = null; };
+  }, [ctl, mode, worldId]);
 
   // Pause when hidden, unfocused or scrolled out of view; idle → 12 fps; activity → 30 fps.
   useEffect(() => {

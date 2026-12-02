@@ -549,7 +549,7 @@ body.phone .desk-only { display: none !important; }
 /* ---------- Home: three orbiting worlds (owner 2026-12-01) ---------- */
 .worlds { --rx: 45cqw; --ry: 42cqh; --ms: 66px; position: relative; height: 100%; min-height: 420px; container-type: size; isolation: isolate; }
 .world-core { position: absolute; inset: 0; z-index: 3; transition: opacity 0.32s ease, transform 0.45s cubic-bezier(0.4, 0, 0.6, 1), filter 0.32s ease; }
-.world-core > .sphere { height: 100%; }
+.world-core > .sphere { height: 100%; min-height: 0; } /* exactly the worlds area: the engine keeps the small worlds inside the canvas, so the canvas must be what is visible */
 .world-core.out { opacity: 0; transform: scale(0.82); filter: blur(5px); }
 .world-core.enter { animation: world-in 0.75s cubic-bezier(0.16, 0.8, 0.24, 1); }
 @keyframes world-in { from { opacity: 0; transform: scale(1.12); filter: blur(6px); } to { opacity: 1; transform: none; filter: none; } }
@@ -592,6 +592,15 @@ body.phone .desk-only { display: none !important; }
 .moon:focus-visible .moon-globe { outline: 1px solid var(--mc); outline-offset: 4px; }
 .moon.launch .moon-globe { transform: scale(2.6); opacity: 0; }
 .moon.launch .moon-label { opacity: 0; transition: opacity 0.2s; }
+/* WebGL: the small worlds are drawn by the sphere engine; the buttons are only their click targets and names,
+   placed every frame on the globe the engine drew (left/top 0 + translate in px) */
+.worlds.gl .moon, .worlds.gl .moon .moon-y { animation: none; }
+.worlds.gl .moon { left: 0; top: 0; }
+.worlds.gl .moon .moon-y { display: block; position: relative; }
+.worlds.gl .moon-globe { background: none; box-shadow: none; overflow: visible; transition: none; }
+.worlds.gl .moon-globe::before, .worlds.gl .moon-globe::after, .worlds.gl .moon-ring, .worlds.gl .orbit-path { display: none; }
+.worlds.gl .moon-label { position: absolute; top: 100%; left: 50%; translate: -50% 2px; opacity: var(--md, 1); transition: opacity 0.6s ease; }
+.worlds.gl .moon:hover .moon-label, .worlds.gl .moon:focus-visible .moon-label { opacity: 1; }
 .world-tag { position: absolute; left: 4px; top: 2px; z-index: 7; display: flex; align-items: baseline; gap: 10px; font-family: var(--font-mono); }
 .world-tag b { font-weight: 400; font-size: 12px; letter-spacing: 0.34em; color: var(--wglow); text-shadow: 0 0 14px color-mix(in srgb, var(--wglow) 50%, transparent); }
 .world-dots { display: inline-flex; gap: 6px; align-self: center; }

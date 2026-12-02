@@ -27,7 +27,8 @@ layout(location=3) in vec4 a_p; // size, speed, kind, node
 layout(location=4) in vec2 a_q; // phase, lift
 layout(location=5) in float a_ws; // workspace index (-1 none)
 uniform mat3 u_model;
-uniform float u_time, u_dist, u_focal, u_aspect, u_dpr, u_hover, u_hoverAge, u_focus, u_ws;
+uniform float u_time, u_dist, u_focal, u_aspect, u_dpr, u_hover, u_hoverAge, u_focus, u_ws, u_scale, u_psize;
+uniform vec3 u_center;
 out vec3 v_color;
 out float v_alpha;
 
@@ -64,15 +65,16 @@ void main() {
   if (kind > 3.5 && kind < 4.5) { // node core pulse; speed = pulse frequency, lift = amplitude
     size *= 1.0 + a_q.y * sin(u_time * speed * 6.2831 + a_q.x * 6.2831);
   }
-  vec3 w = u_model * p;
+  vec3 rp = u_model * p;
+  vec3 w = rp * u_scale + u_center;
   float depth = u_dist - w.z;
   gl_Position = vec4(w.x * u_focal / u_aspect, w.y * u_focal, 0.0, depth);
-  float facing = clamp(0.5 + 0.5 * w.z, 0.0, 1.0); // back of the sphere is dimmer
+  float facing = clamp(0.5 + 0.5 * rp.z, 0.0, 1.0); // back of the sphere is dimmer
   bool wsLit = u_ws >= 0.0 && abs(a_ws - u_ws) < 0.5;
   float hoverBoost = mine ? 1.8 : (u_hover >= 0.0 && node >= 0.0 ? 0.55 : 1.0);
   if (wsLit) { hoverBoost = 2.2; size *= 1.3; }
   float focusDim = (u_focus >= 0.0 && node >= 0.0 && abs(node - u_focus) > 0.5) ? 0.4 : 1.0;
-  gl_PointSize = max(1.0, size * u_dpr * (1.0 + ripple * 2.5) * (mine ? 1.35 : 1.0) / depth * 3.0);
+  gl_PointSize = max(1.0, size * u_psize * u_dpr * (1.0 + ripple * 2.5) * (mine ? 1.35 : 1.0) / depth * 3.0);
   v_color = a_color * (1.0 + ripple * 2.0);
   v_alpha = glow * mix(0.28, 1.0, facing) * hoverBoost * focusDim;
 }`;
@@ -96,10 +98,11 @@ const LVS = `#version 300 es
 layout(location=0) in vec3 a_pos;
 layout(location=1) in float a_t;
 uniform mat3 u_model;
-uniform float u_dist, u_focal, u_aspect, u_time;
+uniform float u_dist, u_focal, u_aspect, u_time, u_scale;
+uniform vec3 u_center;
 out float v_a;
 void main() {
-  vec3 w = u_model * a_pos;
+  vec3 w = u_model * a_pos * u_scale + u_center;
   gl_Position = vec4(w.x * u_focal / u_aspect, w.y * u_focal, 0.0, u_dist - w.z);
   v_a = (0.35 + 0.65 * clamp(0.5 + 0.5 * w.z, 0.0, 1.0)) * (0.55 + 0.45 * sin(a_t * 12.0 - u_time * 1.4));
 }`;
@@ -223,6 +226,20 @@ export function qualityTier(): Quality {
 const LIVE = new Set<SphereEngine>();
 export const liveEngines = () => LIVE.size;
 
+/* The small orbiting worlds (owner 2026-12-02): the same particle globe, built from the same buildParticles at a
+   reduced budget and drawn by the same engine into the same canvas (one WebGL context for all three worlds).
+   Orbit clock and each small world's spin live outside the engine, so a rebuild (world switch) continues them. */
+export type MiniWorld = { id: string; nodes: SphereNode[]; style: WorldStyle };
+type Mini = { id: string; vao: WebGLVertexArrayObject; count: number; style: WorldStyle };
+type Place = { c: V3; s: number };
+export type MiniScreen = { id: string; x: number; y: number; r: number; z: number; hidden: boolean }; // hidden: behind the main globe
+const MINI_SCALE = 0.27, MINI_DIST = 3.4, MINI_TILT = 0.32, ORBIT_W = (Math.PI * 2) / 80; // 80 s per orbit
+let ORBIT = 0;
+const MINI_YAW = new Map<string, number>();
+export const miniQuality = (q: Quality): Quality => ({ shell: Math.round(q.shell * 0.2), ribbons: q.ribbons, ribbonPts: Math.round(q.ribbonPts * 0.24), halo: Math.round(q.halo * 0.3), cluster: Math.round(q.cluster * 0.2) });
+const lerp = (a: number, b: number, k: number) => a + (b - a) * k;
+const lerp3 = (a: V3, b: V3, k: number): V3 => [lerp(a[0], b[0], k), lerp(a[1], b[1], k), lerp(a[2], b[2], k)];
+
 export class SphereEngine {
   private gl: WebGL2RenderingContext;
   private prog: WebGLProgram;
@@ -243,6 +260,9 @@ export class SphereEngine {
   private last = 0;
   private time = 0;
   private slow: number[] = [];
+  private minis: Mini[] = [];
+  private screen: MiniScreen[] = [];
+  private swap: { i: number; t0: number; dur: number } | null = null;
   yaw = 0.6;
   tilt = 0.32;
   dist = 3.4;
@@ -254,9 +274,13 @@ export class SphereEngine {
   running = false;
   fps = 24;
   reduced = false;
+  holdOrbit = false; // the pointer rests on a small world: it stays put so it can be clicked
+  miniHot: string | null = null;
   onFrame?: () => void;
 
   constructor(private canvas: HTMLCanvasElement, nodes: SphereNode[], links: SphereLink[], q: Quality, private style: WorldStyle = WORLDS[0].style) {
+    const prev = [...LIVE].pop();
+    if (prev) { this.yaw = prev.yaw; this.tilt = prev.tilt; } // a rebuild keeps the view where it was
     for (const old of [...LIVE]) old.dispose();
     LIVE.add(this);
     const gl = canvas.getContext("webgl2", { antialias: false, alpha: true, premultipliedAlpha: true, powerPreference: "low-power" });
@@ -266,22 +290,15 @@ export class SphereEngine {
     this.lprog = program(gl, LVS, LFS);
     this.gprog = program(gl, GVS, GFS);
     for (const n of ["u_center", "u_rad", "u_mode", "u_glow", "u_atmo"]) this.gu[n] = gl.getUniformLocation(this.gprog, n);
-    for (const n of ["u_model", "u_time", "u_dist", "u_focal", "u_aspect", "u_dpr", "u_hover", "u_hoverAge", "u_focus", "u_ws"]) this.u[n] = gl.getUniformLocation(this.prog, n);
-    for (const n of ["u_model", "u_time", "u_dist", "u_focal", "u_aspect", "u_lcolor"]) this.lu[n] = gl.getUniformLocation(this.lprog, n);
+    for (const n of ["u_model", "u_time", "u_dist", "u_focal", "u_aspect", "u_dpr", "u_hover", "u_hoverAge", "u_focus", "u_ws", "u_scale", "u_psize", "u_center"]) this.u[n] = gl.getUniformLocation(this.prog, n);
+    for (const n of ["u_model", "u_time", "u_dist", "u_focal", "u_aspect", "u_lcolor", "u_scale", "u_center"]) this.lu[n] = gl.getUniformLocation(this.lprog, n);
     this.dirs = layoutNodes(nodes);
     nodes.forEach((n, i) => this.nodeIndex.set(n.id, i));
     [...new Set(nodes.map((n) => n.workspace))].sort().forEach((w, i) => this.wsIndex.set(w, i));
     const { data, count, trimmable } = buildParticles(nodes, links, this.dirs, q, style);
     this.count = this.drawCount = count;
     this.trimmable = trimmable;
-    this.vao = gl.createVertexArray()!;
-    gl.bindVertexArray(this.vao);
-    const buf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-    const S = FLOATS * 4;
-    const attr = (loc: number, size: number, off: number) => { gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, S, off * 4); };
-    attr(0, 3, 0); attr(1, 3, 3); attr(2, 3, 6); attr(3, 4, 9); attr(4, 2, 13); attr(5, 1, 15);
+    this.vao = this.particles(data);
     const lines = buildLines(links, this.dirs);
     this.lineCount = lines.length / 4;
     this.lvao = gl.createVertexArray()!;
@@ -297,9 +314,35 @@ export class SphereEngine {
     gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ONE); // additive light, coverage accumulates in alpha
   }
 
-  get particleCount() { return this.drawCount; }
+  private particles(data: Float32Array) {
+    const gl = this.gl;
+    const vao = gl.createVertexArray()!;
+    gl.bindVertexArray(vao);
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    const S = FLOATS * 4;
+    const attr = (loc: number, size: number, off: number) => { gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, S, off * 4); };
+    attr(0, 3, 0); attr(1, 3, 3); attr(2, 3, 6); attr(3, 4, 9); attr(4, 2, 13); attr(5, 1, 15);
+    gl.bindVertexArray(null);
+    return vao;
+  }
+
+  /** The other worlds, as small globes on the orbit. Their nodes are drawn but never picked. */
+  setMinis(list: MiniWorld[], q: Quality) {
+    this.minis = list.map((m, k) => {
+      const { data, count } = buildParticles(m.nodes, [], layoutNodes(m.nodes), q, m.style);
+      if (!MINI_YAW.has(m.id)) MINI_YAW.set(m.id, 0.6 + k * 2.1);
+      return { id: m.id, vao: this.particles(data), count, style: m.style };
+    });
+  }
+
+  get particleCount() { return this.drawCount + this.minis.reduce((a, m) => a + m.count, 0); }
   index(id: string) { return this.nodeIndex.get(id) ?? -1; }
   wsIdx(ws: string | null) { return ws ? this.wsIndex.get(ws) ?? -1 : -1; }
+  get swapping() { return !!this.swap; }
+  /** Screen position (CSS px) and radius of each small world, as last drawn: their click targets follow these. */
+  miniScreen() { return this.screen; }
 
   resize() {
     const dpr = 1; // fill-rate is the main cost on integrated GPUs; particles are soft points, 1x looks the same
@@ -323,49 +366,121 @@ export class SphereEngine {
   dir(id: string) { return this.dirs.get(id); }
   private focal() { return 2.55; }
 
+  /** Orbit places: an ellipse around the main globe, tilted so the near side is lower; wide enough for the canvas. */
+  private orbit(aspect: number): Place[] {
+    const Rx = Math.max(1.15, Math.min(1.9, aspect * (MINI_DIST / this.focal()) - 0.45)), Rz = 1.1, Ry = 0.58;
+    return this.minis.map((_, k) => {
+      const th = ORBIT * ORBIT_W + 2.4 + k * Math.PI; // starts with one world lower left in front, one upper right behind
+      return { c: [Rx * Math.cos(th), -Ry * Math.sin(th) - 0.05, Rz * Math.sin(th)], s: MINI_SCALE };
+    });
+  }
+
   draw() {
     const gl = this.gl;
     this.resize();
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    const m = model(this.yaw, this.tilt);
-    const aspect = this.canvas.clientWidth / Math.max(1, this.canvas.clientHeight);
-    // atmosphere: projected silhouette radius of the unit sphere = f / sqrt(d^2 - 1) in NDC
-    const radPx = (this.focal() / Math.sqrt(Math.max(1.01, this.dist * this.dist - 1))) * 0.5 * this.canvas.height;
-    gl.useProgram(this.gprog);
-    gl.bindVertexArray(null);
-    gl.uniform2f(this.gu.u_center, this.canvas.width / 2, this.canvas.height / 2);
-    gl.uniform1f(this.gu.u_rad, radPx);
-    gl.uniform1f(this.gu.u_glow, 1.0 + 0.05 * Math.sin(this.time * 0.5));
-    gl.uniform3f(this.gu.u_atmo, ...this.style.atmo);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    gl.uniform1f(this.gu.u_mode, 0);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ONE);
-    gl.uniform1f(this.gu.u_mode, 1);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.useProgram(this.lprog);
-    gl.uniformMatrix3fv(this.lu.u_model, false, m);
-    gl.uniform1f(this.lu.u_dist, this.dist); gl.uniform1f(this.lu.u_focal, this.focal()); gl.uniform1f(this.lu.u_aspect, aspect);
-    gl.uniform1f(this.lu.u_time, this.time); gl.uniform3f(this.lu.u_lcolor, ...this.style.line);
-    gl.bindVertexArray(this.lvao);
-    gl.drawArrays(gl.LINES, 0, this.lineCount);
-    gl.useProgram(this.prog);
-    gl.uniformMatrix3fv(this.u.u_model, false, m);
-    gl.uniform1f(this.u.u_time, this.time); gl.uniform1f(this.u.u_dist, this.dist); gl.uniform1f(this.u.u_focal, this.focal());
-    gl.uniform1f(this.u.u_aspect, aspect); gl.uniform1f(this.u.u_dpr, 1);
-    gl.uniform1f(this.u.u_hover, this.hover); gl.uniform1f(this.u.u_hoverAge, (performance.now() - this.hoverAt) / 1000);
-    gl.uniform1f(this.u.u_focus, this.focus);
-    gl.uniform1f(this.u.u_ws, this.wsHover);
-    gl.bindVertexArray(this.vao);
-    gl.drawArrays(gl.POINTS, 0, this.drawCount);
+    const W = this.canvas.clientWidth, H = Math.max(1, this.canvas.clientHeight), aspect = W / H, f = this.focal();
+    const places = this.orbit(aspect);
+    // never let the window cut a small world off: pull its centre in so globe, glow and name stay inside the view
+    for (const pl of places) {
+      const depth = MINI_DIST - pl.c[2], k = f / depth, r = pl.s * k * 1.3; // NDC radius incl. the glow
+      const name = 34 / (H / 2); // the world's name sits under it
+      const mx = Math.max(0, 1 - r * (1 / aspect) - 8 / (W / 2)), top = Math.max(0, 1 - r), bottom = Math.max(0, 1 - r - name);
+      const nx = Math.max(-mx, Math.min(mx, pl.c[0] * k / aspect)), ny = Math.max(-bottom, Math.min(top, pl.c[1] * k));
+      pl.c = [nx * aspect / k, ny / k, pl.c[2]];
+    }
+    let main: Place = { c: [0, 0, 0], s: 1 }, mainDist = this.dist;
+    if (this.swap) {
+      // the clicked world comes forward into the centre while the current one takes its place on the orbit
+      const t = Math.min(1, (performance.now() - this.swap.t0) / this.swap.dur), k = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      const slot = places[this.swap.i];
+      places[this.swap.i] = { c: lerp3(slot.c, [0, 0, 0], k), s: lerp(slot.s, 1, k) };
+      main = { c: lerp3([0, 0, 0], slot.c, k), s: lerp(1, slot.s, k) };
+      mainDist = lerp(this.dist, MINI_DIST, k);
+    }
+    type Item = { place: Place; dist: number; mini?: Mini };
+    const items: Item[] = [{ place: main, dist: mainDist }, ...this.minis.map((m, k) => ({ place: places[k], dist: MINI_DIST, mini: m }))];
+    items.sort((a, b) => a.place.c[2] - b.place.c[2]); // far first: a nearer globe's dark backing covers what is behind it
+    this.screen = [];
+    gl.enable(gl.SCISSOR_TEST);
+    for (const it of items) {
+      const { c, s } = it.place, depth = it.dist - c[2];
+      const radPx = (s * f / Math.sqrt(Math.max(1.01 * s * s, depth * depth - s * s))) * 0.5 * this.canvas.height;
+      const cx = (c[0] * f / aspect / depth * 0.5 + 0.5) * this.canvas.width, cy = (c[1] * f / depth * 0.5 + 0.5) * this.canvas.height;
+      if (it.mini) {
+        const x = cx * W / this.canvas.width, y = H - cy * H / this.canvas.height, r = radPx * H / this.canvas.height;
+        const mainR = (f / Math.sqrt(Math.max(1.01, this.dist * this.dist - 1))) * 0.5 * H; // the focused globe's disc, centred
+        const hidden = c[2] < 0 && Math.hypot(x - W / 2, y - H / 2) < r + mainR; // behind it and overlapping: not a target
+        this.screen.push({ id: it.mini.id, x, y, r, z: c[2], hidden });
+      }
+      const box = radPx * 1.75; // the atmosphere is invisible past this: don't shade the rest of the canvas
+      gl.scissor(Math.floor(cx - box), Math.floor(cy - box), Math.ceil(box * 2), Math.ceil(box * 2));
+      const st = it.mini ? it.mini.style : this.style;
+      const yaw = it.mini ? MINI_YAW.get(it.mini.id) ?? 0 : this.yaw, tilt = it.mini ? MINI_TILT : this.tilt;
+      const m = model(yaw, tilt);
+      gl.useProgram(this.gprog);
+      gl.bindVertexArray(null);
+      gl.uniform2f(this.gu.u_center, cx, cy);
+      gl.uniform1f(this.gu.u_rad, radPx);
+      gl.uniform1f(this.gu.u_glow, (1.0 + 0.05 * Math.sin(this.time * 0.5)) * (it.mini && it.mini.id === this.miniHot ? 1.8 : 1));
+      gl.uniform3f(this.gu.u_atmo, ...st.atmo);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.uniform1f(this.gu.u_mode, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ONE);
+      gl.uniform1f(this.gu.u_mode, 1);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (!it.mini) {
+        gl.useProgram(this.lprog);
+        gl.uniformMatrix3fv(this.lu.u_model, false, m);
+        gl.uniform1f(this.lu.u_dist, depth + c[2]); gl.uniform1f(this.lu.u_focal, f); gl.uniform1f(this.lu.u_aspect, aspect);
+        gl.uniform1f(this.lu.u_scale, s); gl.uniform3f(this.lu.u_center, ...c);
+        gl.uniform1f(this.lu.u_time, this.time); gl.uniform3f(this.lu.u_lcolor, ...st.line);
+        gl.bindVertexArray(this.lvao);
+        gl.drawArrays(gl.LINES, 0, this.lineCount);
+      }
+      gl.useProgram(this.prog);
+      gl.uniformMatrix3fv(this.u.u_model, false, m);
+      gl.uniform1f(this.u.u_time, this.time); gl.uniform1f(this.u.u_dist, it.dist); gl.uniform1f(this.u.u_focal, f);
+      gl.uniform1f(this.u.u_aspect, aspect); gl.uniform1f(this.u.u_dpr, 1);
+      gl.uniform1f(this.u.u_scale, s); gl.uniform3f(this.u.u_center, ...c);
+      gl.uniform1f(this.u.u_psize, Math.pow(s, 0.45)); // smaller globe, finer dust (not a scaled-down blur)
+      const live = !it.mini && !this.swap; // only the focused world's nodes respond
+      gl.uniform1f(this.u.u_hover, live ? this.hover : -1); gl.uniform1f(this.u.u_hoverAge, (performance.now() - this.hoverAt) / 1000);
+      gl.uniform1f(this.u.u_focus, live ? this.focus : -1);
+      gl.uniform1f(this.u.u_ws, live ? this.wsHover : -1);
+      gl.bindVertexArray(it.mini ? it.mini.vao : this.vao);
+      gl.drawArrays(gl.POINTS, 0, it.mini ? it.mini.count : this.drawCount);
+    }
+    gl.disable(gl.SCISSOR_TEST);
     gl.bindVertexArray(null);
     this.onFrame?.();
   }
 
+  /** Bring a small world into focus: it travels to the centre and grows while this one shrinks onto its orbit
+   *  place. `done` runs on the last frame, which matches the first frame of the engine built for the new world. */
+  swapTo(id: string, worldId: string, done: () => void) {
+    const i = this.minis.findIndex((m) => m.id === id);
+    if (i < 0 || this.swap) return false;
+    this.stop();
+    this.swap = { i, t0: performance.now(), dur: this.reduced ? 1 : 900 };
+    const step = () => {
+      this.draw();
+      if (performance.now() - this.swap!.t0 < this.swap!.dur) { this.raf = requestAnimationFrame(step); return; }
+      // hand the spins over: the new centre keeps the small world's turn, the old centre keeps its own on the orbit
+      MINI_YAW.set(worldId, this.yaw);
+      this.yaw = MINI_YAW.get(id) ?? this.yaw;
+      this.tilt = MINI_TILT;
+      done();
+    };
+    this.raf = requestAnimationFrame(step);
+    return true;
+  }
+
   /** Capped loop. Time only advances while running and not in reduced-motion mode. */
   start() {
-    if (this.running) return;
+    if (this.running || this.swap) return;
     this.running = true;
     this.last = performance.now();
     const tick = (now: number) => {
@@ -375,8 +490,11 @@ export class SphereEngine {
       if (dt < 1000 / this.fps - 2) return;
       this.last = now;
       if (!this.reduced) {
-        this.time += Math.min(dt, 100) / 1000;
-        this.yaw += (Math.min(dt, 100) / 1000) * 0.045; // slow revolve
+        const s = Math.min(dt, 100) / 1000;
+        this.time += s;
+        this.yaw += s * 0.045; // slow revolve
+        if (!this.holdOrbit) ORBIT += s;
+        for (const m of this.minis) MINI_YAW.set(m.id, (MINI_YAW.get(m.id) ?? 0) + s * 0.11);
       }
       this.adapt(dt);
       this.draw();
@@ -403,7 +521,7 @@ export class SphereEngine {
     return ext ? String(this.gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : String(this.gl.getParameter(this.gl.RENDERER));
   }
   dispose() {
-    LIVE.delete(this);
+    if (!LIVE.delete(this)) return;
     this.stop();
     this.gl.getExtension("WEBGL_lose_context")?.loseContext();
   }

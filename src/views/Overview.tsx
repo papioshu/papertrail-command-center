@@ -492,7 +492,7 @@ export default function Overview() {
           <div className="row" style={{ marginTop: "auto", gap: 10, color: "var(--dim)" }}><Barcode value={String(b?.since ?? "pt")} width={120} height={16} /><span className="label" style={{ fontSize: 8.5 }}>PT-WORLDS · {w.name}</span></div>
         </div>
         <Suspense fallback={<div className="sphere" />}>
-          {all.length > 0 && <Worlds world={world} setWorld={setWorld} projects={globe} counts={counts} links={graph.data?.links ?? []} selected={focusId} highlightWorkspace={cardWs}
+          {all.length > 0 && <Worlds world={world} setWorld={setWorld} projects={globe} allProjects={all} counts={counts} links={graph.data?.links ?? []} selected={focusId} highlightWorkspace={cardWs}
             onHover={(id) => { const pid = id && assetOf(id) ? assetOf(id)!.project : id; if (pid) setFocusId(pid); setMapWs(pid ? ps.find((p) => p.id === pid)?.workspace ?? null : null); }}
             onOpen={(id) => {
               const a = assetOf(id);
