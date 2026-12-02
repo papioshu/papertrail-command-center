@@ -1111,9 +1111,11 @@ function Conflicts({ ws, list, reload, onErr }: { ws: string; list: Row[]; reloa
 /* ---------- one workspace ---------- */
 
 const TABS = ["overview", "tasks", "boards", "media", "map", "files", "chats", "admin"] as const;
+const WS_GROUPS: [string, string[]][] = [["Overview", ["overview"]], ["Work", ["tasks", "boards"]], ["Media & files", ["media", "files", "map"]], ["Chats", ["chats"]], ["Admin", ["admin"]]];
+const WS_LABEL: Record<string, string> = { overview: "Overview", tasks: "Tasks", boards: "Boards", media: "Media", files: "Files", map: "Folder map", chats: "Chats", admin: "Admin" };
 type Tab = (typeof TABS)[number];
 
-function WorkspacePage({ w, me, onBack, onErr, initialTab, add }: { w: Row; me: string; onBack: () => void; onErr: (e: string) => void; initialTab?: string; add?: boolean }) {
+function WorkspacePage({ w, me, onErr, initialTab, add }: { w: Row; me: string; onErr: (e: string) => void; initialTab?: string; add?: boolean }) {
   const board = useAsync(() => api.hubBoard(w.id), [w.id], ["hub-changed"]);
   const [project, setProject] = useState("");
   const [tab, setTab] = useState<Tab>(() => ((TABS as readonly string[]).includes(initialTab ?? "") ? initialTab as Tab : "overview"));
@@ -1137,7 +1139,6 @@ function WorkspacePage({ w, me, onBack, onErr, initialTab, add }: { w: Row; me: 
         </div>
         <div className="col" style={{ flex: 1, gap: 8, justifyContent: "center" }}>
           <div className="row" style={{ gap: 10, alignItems: "baseline" }}>
-            <button className="btn sm ghost" onClick={onBack}>← All workspaces</button>
             <h1 style={{ margin: 0 }}>{w.name}</h1><span className="chip">{b.role}</span>
           </div>
           <div className="row wrap" style={{ gap: 6 }}>{(b.members ?? []).map((m: Row) => <span key={m.user_id} className="chip" style={m.user_id === me ? { borderColor: "var(--lime)" } : undefined} title={m.title ? `${m.title} (${m.role})` : m.role}>{m.name} · {m.title ?? m.role}</span>)}</div>
@@ -1145,15 +1146,30 @@ function WorkspacePage({ w, me, onBack, onErr, initialTab, add }: { w: Row; me: 
         </div>
       </div>
       <Conflicts ws={w.id} list={b.conflicts ?? []} reload={board.reload} onErr={onErr} />
-      <div className="row wrap" style={{ gap: 6 }}>
-        <button className={`btn sm ${!project ? "primary" : ""}`} onClick={() => setProject("")}>All projects</button>
-        {(b.projects ?? []).map((p: Row) => <button key={p.id} className={`btn sm ${project === p.id ? "primary" : ""}`} onClick={() => setProject(p.id)}>{p.name}{links[p.id] ? " ·" : ""}</button>)}
+      {/* Declutter (2026-12-02): 8 tabs in five groups with sub-tabs, and the project filter is one dropdown. */}
+      <div className="row wrap" style={{ gap: 12, alignItems: "flex-end" }}>
+        <div className="tabs" style={{ flex: 1, marginBottom: 0 }}>
+          {WS_GROUPS.map(([g, keys]) => {
+            const mine = tabs.filter((t) => keys.includes(t));
+            if (!mine.length) return null;
+            return <button key={g} className={mine.includes(tab) ? "on" : ""} onClick={() => !mine.includes(tab) && setTab(mine[0])}>{g}</button>;
+          })}
+        </div>
+        <label className="row small dim" style={{ gap: 6 }}>Project
+          <select className="input" value={project} onChange={(e) => setProject(e.target.value)} aria-label="Show one project">
+            <option value="">All projects</option>
+            {(b.projects ?? []).map((p: Row) => <option key={p.id} value={p.id}>{p.name}{links[p.id] ? " (linked on this PC)" : ""}</option>)}
+          </select>
+        </label>
       </div>
-      <nav className="row wrap" style={{ gap: 4 }}>
-        <span className="dim">[</span>
-        {tabs.map((t) => <button key={t} className={`btn sm ghost ${tab === t ? "on" : ""}`} style={tab === t ? { color: br.glow, borderColor: br.glow } : undefined} onClick={() => setTab(t)}>{t.toUpperCase()}</button>)}
-        <span className="dim">]</span>
-      </nav>
+      {(() => {
+        const mine = tabs.filter((t) => (WS_GROUPS.find(([, keys]) => keys.includes(tab))?.[1] ?? []).includes(t));
+        return mine.length > 1 && (
+          <div className="subtabs" role="tablist" style={{ margin: "-4px 0 0" }}>
+            {mine.map((t) => <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>{WS_LABEL[t]}</button>)}
+          </div>
+        );
+      })()}
       <section className="card"><div className="card-body">
         {tab === "overview" && ((b.projects ?? []).length ? (
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 12 }}>
@@ -1174,7 +1190,7 @@ function WorkspacePage({ w, me, onBack, onErr, initialTab, add }: { w: Row; me: 
 /* ---------- TEAM ---------- */
 
 export default function Team() {
-  const { params } = useNav();
+  const { params, nav } = useNav();
   const status = useAsync(() => api.hubStatus(), [], ["hub-changed"]);
   const host = useAsync(() => api.hubHostStatus(), []);
   const [tsBusy, setTsBusy] = useState(false);
@@ -1233,7 +1249,7 @@ export default function Team() {
         <div key={key} className="col" style={{ gap: 12 }}>
           <TeamHead team={ws[0].team ?? null} list={ws} people={others} onErr={setErr} onDone={() => api.hubSyncNow().finally(status.reload)} />
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 14 }}>
-            {ws.map((w) => <WsCard key={w.id} w={w} onOpen={() => setOpen(w.id)} />)}
+            {ws.map((w) => <WsCard key={w.id} w={w} onOpen={() => nav("team", { open: w.id })} />)}
             {i === mine && host.data?.installed && /:\/\/(127\.0\.0\.1|localhost):8770$/.test(String(s.url ?? "")) && <NewWsCard me={s.name ?? ""} onDone={status.reload} onErr={setErr} />}
           </div>
           <TeamWork list={ws} onOpen={setOpen} />
@@ -1276,7 +1292,7 @@ export default function Team() {
           <LinkBox link={device.link} qr={device.qr_svg} note="Scan with your iPhone or iPad camera, or open the link on another PC (TEAM › paste it). Works once, for 15 minutes. Tailscale must be on there too." />
         </Modal>
       )}
-      {current && s && <WorkspacePage key={current.id} w={current} me={s.user_id ?? ""} onBack={() => setOpen(null)} onErr={setErr}
+      {current && s && <WorkspacePage key={current.id} w={current} me={s.user_id ?? ""} onErr={setErr}
         initialTab={current.id === params.open ? params.tab : undefined} add={current.id === params.open && !!params.add} />}
     </div>
   );

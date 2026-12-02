@@ -121,11 +121,14 @@ function GhostVoice() {
   );
 }
 
+const SETTINGS_TABS: [string, string][] = [["general", "General"], ["accounts", "Accounts & devices"], ["sources", "Sources"], ["advanced", "Advanced"], ["diagnostics", "Diagnostics"]];
+
 export default function Settings() {
   const s = useAsync(() => api.settings(), []);
   const diag = useAsync(() => api.diagnostics(), [], ["projects-updated"]);
   const cli = useAsync(() => api.cliInfo(), []);
   const [form, setForm] = useState<Row | null>(null);
+  const [sec, setSec] = useState(() => localStorage.getItem("pt-settings-tab") ?? "general");
   const [msg, setMsg] = useState<{ ok?: string; err?: string }>({});
   const [reg, setReg] = useState({ name: "", path: "", workspace: "" });
 
@@ -180,6 +183,11 @@ export default function Settings() {
       </div>
       {msg.ok && <div className="notice">{msg.ok}</div>}
       {msg.err && <ErrBox error={msg.err} />}
+      {/* Declutter (2026-12-02): one section at a time instead of eleven cards; every setting is still here. */}
+      <div className="tabs" role="tablist">
+        {SETTINGS_TABS.map(([k, l]) => <button key={k} role="tab" aria-selected={sec === k} className={sec === k ? "on" : ""} onClick={() => { setSec(k); localStorage.setItem("pt-settings-tab", k); }}>{l}</button>)}
+      </div>
+      {sec === "general" && (
       <div className="grid g2">
         <Card title="Windows">
           <div className="col">
@@ -190,9 +198,17 @@ export default function Settings() {
           </div>
         </Card>
         <Updates />
+      </div>
+      )}
+      {sec === "accounts" && (
+      <div className="grid g2">
         <GoogleAccounts />
         <GhostVoice />
         <PhoneAccess />
+      </div>
+      )}
+      {sec === "sources" && (
+      <div className="grid g2">
         <Card title="Sources">
           <div className="col">
             {field("vault_path", "Book of Secrets vault")}
@@ -211,6 +227,10 @@ export default function Settings() {
             <div className="dim small">Excluded from scans: node_modules, .git internals, dist, build, .next, .cache, .venv, target, backups. .env files and credentials are never read.</div>
           </div>
         </Card>
+      </div>
+      )}
+      {sec === "advanced" && (
+      <div className="grid g2">
         <Card title="Launch presets (JSON)">
           <textarea className="input" rows={14} value={form.presets} onChange={(e) => setForm({ ...form, presets: e.target.value })} />
           <div className="dim small" style={{ marginTop: 6 }}>Fields: id, name, agent ("claude" | "codex" | "any"), project (project id or null for all), task.</div>
@@ -240,6 +260,10 @@ export default function Settings() {
           </div>
           <div className="dim small" style={{ marginTop: 6 }}>Uses your installed, signed-in CLIs. No API keys; no permission-bypass flags.</div>
         </Card>
+      </div>
+      )}
+      {sec === "diagnostics" && (
+      <div className="col" style={{ gap: 14 }}>
         <Card title="Diagnostics" right={<><button className="btn sm" onClick={() => api.backup().then((p) => setMsg({ ok: `Backup written: ${p}` }), (e) => setMsg({ err: String(e) }))}>Back up DB</button>{d && <button className="btn sm" onClick={() => api.openPath(d.data_dir)}>Data folder</button>}</>}>
           {d && (
             <div className="col small">
@@ -249,6 +273,8 @@ export default function Settings() {
           )}
         </Card>
       </div>
+      )}
+      {sec === "diagnostics" && (
       <Card title={`Index errors (${d?.errors?.length ?? 0})`} body={false}>
         <DataTable rows={d?.errors ?? []} height={260} cols={[
           { key: "ts", label: "When", width: "14%", render: (r) => ago(r.ts) },
@@ -256,6 +282,7 @@ export default function Settings() {
           { key: "message", label: "Message", width: "68%" },
         ]} />
       </Card>
+      )}
     </div>
   );
 }
