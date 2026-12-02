@@ -396,6 +396,12 @@ fn media_upload_record_and_download_are_checked() {
         f.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
         c.create("media", &fx.p1, f);
     }
+    // A version must stay in the original's project (a p2 record can't point at p1 media).
+    let mut a2 = Client::new(&fx, "admin");
+    assert_eq!(put("admin", &fx.p2, &sha, &png), 200);
+    a2.create("media", &fx.p2, json!({ "sha256": sha, "name": "x.png", "variant_of": id }));
+    a2.sync();
+    assert_eq!(a2.rejected.len(), 1, "cross-project variant_of refused");
     c.queue("update", "media", &v2, &fx.p1, json!({ "variant_of": id }));
     c.sync();
     assert_eq!(c.rejected.len(), 7, "bad tags, unknown variant, and variant_of changed after create are refused");

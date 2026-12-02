@@ -110,7 +110,7 @@ fn validate(c: &Connection, ws: &str, project: &str, kind: &str, f: &Map<String,
             // media this one is a new version of, in the same workspace.
             ("media", "tags") => v.as_array().is_some_and(|a| a.len() <= 12 && a.iter().all(|t| text(t, 1, 40))),
             ("media", "source") => text(v, 0, 300),
-            ("media", "variant_of") => create && v.as_str().is_some_and(|m| load(c, m).ok().flatten().is_some_and(|r| r.kind == "media" && r.ws == ws && !r.deleted)),
+            ("media", "variant_of") => create && v.as_str().is_some_and(|m| load(c, m).ok().flatten().is_some_and(|r| r.kind == "media" && r.ws == ws && r.project == project && !r.deleted)),
             // Snapshot (D035): the file list + map live in the uploaded JSON; the record carries only counts.
             ("snapshot", "sha256") => create && v.as_str().is_some_and(sha_ok),
             ("snapshot", "files" | "dirs") => v.as_i64().is_some_and(|n| (0..=1_000_000).contains(&n)),

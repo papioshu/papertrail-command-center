@@ -1623,8 +1623,11 @@ pub fn hub_media_export(h: State<HubState>, workspace: String, ids: Vec<String>,
     let mut count = 0;
     for id in ids.iter().take(5000) {
         let Some(r) = recs.iter().find(|r| r["id"] == json!(id) && r["kind"] == "media") else { continue };
-        let name = safe(r["fields"]["name"].as_str().unwrap_or(""));
+        let mut name = safe(r["fields"]["name"].as_str().unwrap_or(""));
         if name.is_empty() { continue; }
+        // Teammates name the files: anything that isn't a plain media/document type gets a neutral suffix so an
+        // exported "x.exe" or "x.lnk" can't be run by a double-click.
+        if !export_ext_ok(&name) { name.push_str(".download"); }
         let d = match r["fields"]["folder"].as_str().map(safe).filter(|s| !s.is_empty()) { Some(f) => dir.join(f), None => dir.clone() };
         std::fs::create_dir_all(&d).map_err(e)?;
         let bytes = h.client.file(&workspace, id)?;
@@ -1635,10 +1638,17 @@ pub fn hub_media_export(h: State<HubState>, workspace: String, ids: Vec<String>,
             p = d.join(format!("{stem} ({k}){ext}"));
         }
         std::fs::write(&p, bytes).map_err(e)?;
+        // Mark of the Web: Windows treats exported files as downloaded from the internet (SmartScreen, Office).
+        let _ = std::fs::write(format!("{}:Zone.Identifier", p.display()), "[ZoneTransfer]\r\nZoneId=3\r\n");
         count += 1;
     }
     let _ = std::process::Command::new("explorer").arg(&dir).spawn();
     Ok(json!({ "dir": dir.display().to_string(), "count": count }))
+}
+
+fn export_ext_ok(name: &str) -> bool {
+    let ext = name.rsplit_once('.').map(|(_, x)| x.to_ascii_lowercase()).unwrap_or_default();
+    ["png", "jpg", "jpeg", "gif", "webp", "svg", "psd", "pdf", "mp4", "webm", "mov", "mp3", "wav", "ogg", "excalidraw", "glb", "zip", "txt", "md", "json", "procreate", "kra", "ai", "tif", "tiff", "bmp", "heic"].contains(&ext.as_str())
 }
 
 /// Media record fields an uploader may change after upload (the file itself never changes).
